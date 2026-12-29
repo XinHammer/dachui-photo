@@ -20,7 +20,8 @@ mod win_ops;
 use annotate::{AnnotShape, AnnotTool, RedactKind};
 use capture::{
     CaptureDemoPreset, WM_APP_CAPTURE_TOAST, WM_APP_OPEN_IMAGE_BUF, launch_capture_overlay,
-    launch_scroll_capture_demo, save_temp_png, spawn_sticky_window,
+    launch_scroll_capture_demo, launch_scroll_capture_live_rect, save_temp_png,
+    spawn_sticky_window,
 };
 use config::{BeautifyPreset, HotkeyAction, KeyBinding, apply_autostart_registry};
 use engine::{CacheEntry, ImageEngine, is_supported_image_path, scan_directory_sync};
@@ -124,6 +125,8 @@ struct CliOptions {
     demo_capture: bool,
     demo_sticky: bool,
     demo_scroll_preview: bool,
+    live_scroll_rect: Option<(i32, i32, i32, i32)>,
+    scroll_save_out: Option<PathBuf>,
     demo_beautify: bool,
     demo_ocr: bool,
     demo_collage: bool,
@@ -194,6 +197,22 @@ fn parse_cli() -> CliOptions {
             "--demo-scroll-preview" => {
                 opts.demo_scroll_preview = true;
                 opts.isolated = true;
+            }
+            "--live-scroll-rect" => {
+                if let Some(v) = args.get(i + 1) {
+                    let nums: Vec<i32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                    if nums.len() == 4 {
+                        opts.live_scroll_rect = Some((nums[0], nums[1], nums[2], nums[3]));
+                        opts.isolated = true;
+                    }
+                    i += 1;
+                }
+            }
+            "--scroll-save-out" => {
+                if let Some(v) = args.get(i + 1) {
+                    opts.scroll_save_out = Some(PathBuf::from(v));
+                    i += 1;
+                }
             }
             "--demo-beautify" => {
                 opts.demo_beautify = true;
@@ -2685,6 +2704,21 @@ fn main() {
         return;
     }
 
+    // 真实可滚动窗口端到端实测入口（真实 BitBlt + WDA_EXCLUDEFROMCAPTURE + 原子 SendInput 自动滚动 + 实时预览）
+    if let Some((rx, ry, rw, rh)) = opts.live_scroll_rect {
+        let theme = opts.theme.unwrap_or(ThemeMode::Dark);
+        if launch_scroll_capture_live_rect(rx, ry, rw, rh, theme, opts.scroll_save_out.clone()).is_some() {
+            let mut msg = MSG::default();
+            unsafe {
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+        return;
+    }
+
     // 独立演示 QQ/PixPin 级双窗口滚动长截图（真实多帧拼接 + 蓝框选区 + 右侧实时生长长图预览窗）
     if opts.demo_scroll_preview {
         if let Some(p) = opts.target.as_deref() {
@@ -2713,8 +2747,10 @@ fn main() {
                 };
 
                 let mut stitcher = ScrollStitcher::new(&slice_frame(0));
-                for step in 1..=5u32 {
-                    let sy = ((max_scroll as f64 * step as f64) / 5.0).round() as u32;
+                let step_px = ((body_h as f64) * 0.42).max(120.0);
+                let num_steps = ((max_scroll as f64) / step_px).ceil().max(1.0) as u32;
+                for step in 1..=num_steps {
+                    let sy = ((max_scroll as f64 * step as f64) / (num_steps as f64)).round() as u32;
                     let _ = stitcher.append_frame(&slice_frame(sy));
                 }
 
