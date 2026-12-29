@@ -8,7 +8,10 @@ use crate::annotate::{
 use crate::config::BeautifyPreset;
 use crate::imaging_ops::{BgraBuffer, ScrollStitcher, beautify_frame};
 use crate::ocr::{OcrResult, recognize_bgra_offline};
-use crate::theme::{FONT_MIN_DIP, Palette, RADIUS_BUTTON, RADIUS_DRAWER, RADIUS_KEYCAP, ThemeMode, palette, rgba};
+use crate::theme::{
+    FONT_MIN_DIP, Palette, RADIUS_BUTTON, RADIUS_DRAWER, RADIUS_KEYCAP, RADIUS_WINDOW, ThemeMode,
+    palette, rgba,
+};
 use crate::tray::save_file_dialog;
 use crate::win_ops::{apply_dwm_attributes, copy_bgra_image_to_clipboard, copy_text_to_clipboard};
 use std::path::PathBuf;
@@ -30,35 +33,39 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_WEIGHT_SEMI_BOLD,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
-    IDWriteFactory, IDWriteTextFormat,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, BeginPaint, CreateCompatibleBitmap,
-    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, GetDC, GetDIBits,
-    InvalidateRect, PAINTSTRUCT, ReleaseDC, SRCCOPY, SelectObject,
+    CreateCompatibleDC, CreateSolidBrush, DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint,
+    FillRect, GetDC, GetDIBits, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST,
+    MONITORINFO, MonitorFromRect, PAINTSTRUCT, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT, ReleaseCapture,
-    SendInput, SetCapture, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT,
-    VK_SHIFT, VK_UP,
+    SendInput, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_BACK, VK_CONTROL,
+    VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CS_DBLCLKS, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DestroyWindow, EnumChildWindows, EnumWindows, GWLP_USERDATA, GetClientRect, GetCursorPos,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IDC_ARROW, IDC_CROSS,
-    IDC_HAND, IDC_SIZEALL, IsIconic, IsWindowVisible, KillTimer, LWA_ALPHA, LoadCursorW,
-    MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, SWP_NOMOVE, SWP_NOSIZE,
+    IDC_HAND, IDC_SIZEALL, IsIconic, IsWindowVisible, KillTimer, LWA_ALPHA, LWA_COLORKEY,
+    LoadCursorW, MF_SEPARATOR, MF_STRING, PostMessageW, PostQuitMessage, RegisterClassW,
+    SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, SWP_NOMOVE, SWP_NOSIZE,
     SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TPM_TOPALIGN,
-    TrackPopupMenu, WM_APP, WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, TPM_LEFTALIGN,
+    TPM_RIGHTBUTTON, TPM_TOPALIGN, TrackPopupMenu, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CHAR,
+    WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WS_VISIBLE,
 };
 use windows::core::{BOOL, PCWSTR};
 use windows_numerics::Vector2;
@@ -2226,25 +2233,254 @@ unsafe extern "system" fn sticky_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
     }
 }
 
-// MARK: - 3. 滚动长截图侧边悬浮控制台（实时去重拼接 + 自动滚屏 / 手动滚轮）
+// MARK: - 3. QQ / PixPin 级双窗口滚动长截图（鼠标穿透蓝框 + 贴边实时生长长图预览窗）
+
+const SCROLL_PREVIEW_WIDTH: i32 = 256;
+const SCROLL_PREVIEW_GAP: i32 = 12;
+const SCROLL_PREVIEW_MIN_H: i32 = 380;
+const SCROLL_HEADER_H: f32 = 54.0;
+const SCROLL_FOOTER_H: f32 = 86.0;
+const SCROLL_TIMER_ID: usize = 88;
+
+/// 纯函数：智能计算贴边实时预览窗的位置与尺寸（优先右侧吸附 -> 镜像左侧吸附 -> 屏幕右缘悬浮）
+pub fn compute_scroll_preview_rect(
+    cap_x: i32,
+    cap_y: i32,
+    cap_w: i32,
+    cap_h: i32,
+    work_l: i32,
+    work_t: i32,
+    work_r: i32,
+    work_b: i32,
+) -> (i32, i32, i32, i32) {
+    let pw = SCROLL_PREVIEW_WIDTH;
+    let max_h = (work_b - work_t - 24).max(SCROLL_PREVIEW_MIN_H);
+    let ph = cap_h.clamp(SCROLL_PREVIEW_MIN_H, max_h);
+
+    let px = if cap_x + cap_w + SCROLL_PREVIEW_GAP + pw <= work_r - 8 {
+        cap_x + cap_w + SCROLL_PREVIEW_GAP
+    } else if cap_x - SCROLL_PREVIEW_GAP - pw >= work_l + 8 {
+        cap_x - SCROLL_PREVIEW_GAP - pw
+    } else {
+        (work_r - pw - 12).max(work_l + 8)
+    };
+
+    let py = cap_y.clamp(work_t + 12, (work_b - ph - 12).max(work_t + 12));
+    (px, py, pw, ph)
+}
+
+/// 纯逻辑：实时预览画布滚动与自动吸底状态机（便于单元测试精确校验）
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrollPreviewViewport {
+    pub scroll_y: f32,
+    pub auto_follow_bottom: bool,
+}
+
+impl Default for ScrollPreviewViewport {
+    fn default() -> Self {
+        Self {
+            scroll_y: 0.0,
+            auto_follow_bottom: true,
+        }
+    }
+}
+
+impl ScrollPreviewViewport {
+    pub fn max_scroll(content_h: f32, view_h: f32) -> f32 {
+        (content_h - view_h).max(0.0)
+    }
+
+    pub fn sync_content_height(&mut self, content_h: f32, view_h: f32) {
+        let max_s = Self::max_scroll(content_h, view_h);
+        if self.auto_follow_bottom {
+            self.scroll_y = max_s;
+        } else {
+            self.scroll_y = self.scroll_y.clamp(0.0, max_s);
+        }
+    }
+
+    pub fn wheel_scroll(&mut self, delta_px: f32, content_h: f32, view_h: f32) {
+        let max_s = Self::max_scroll(content_h, view_h);
+        if max_s <= 0.5 {
+            self.scroll_y = 0.0;
+            self.auto_follow_bottom = true;
+            return;
+        }
+        self.scroll_y = (self.scroll_y + delta_px).clamp(0.0, max_s);
+        self.auto_follow_bottom = (max_s - self.scroll_y) <= 8.0;
+    }
+
+    pub fn on_new_content_stitched(&mut self, content_h: f32, view_h: f32, pointer_inside: bool) {
+        if !pointer_inside {
+            self.auto_follow_bottom = true;
+        }
+        self.sync_content_height(content_h, view_h);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScrollBtn {
+    None,
+    AutoToggle,
+    PinSticky,
+    SavePng,
+    Cancel,
+    DoneCopy,
+}
+
+#[derive(Clone, Copy)]
+struct ScrollHit {
+    id: ScrollBtn,
+    rect: D2D_RECT_F,
+}
+
+/// 窗口 A：100% 鼠标与滚轮穿透的 2px 冰晶蔚蓝选区引导框（套在截屏区域外缘，绝不遮挡/污染抓屏）
+fn spawn_scroll_border_window(
+    hinst: windows::Win32::Foundation::HMODULE,
+    cap_x: i32,
+    cap_y: i32,
+    cap_w: i32,
+    cap_h: i32,
+    exclude_from_capture: bool,
+) -> Option<HWND> {
+    let cls = wide_z("DachuiScrollBorderClass");
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(scroll_border_wnd_proc),
+        hInstance: hinst.into(),
+        lpszClassName: PCWSTR(cls.as_ptr()),
+        ..Default::default()
+    };
+    unsafe {
+        RegisterClassW(&wc);
+    }
+    let pad = 3;
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+            PCWSTR(cls.as_ptr()),
+            PCWSTR(wide_z("大锤长截图选区框").as_ptr()),
+            WS_POPUP | WS_VISIBLE,
+            cap_x - pad,
+            cap_y - pad,
+            cap_w + pad * 2,
+            cap_h + pad * 2,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .ok()?
+    };
+    unsafe {
+        // 内部使用品红透明色键，实现 100% 透亮且鼠标/滚轮完全穿透至底层窗口
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0x00FF00FF), 255, LWA_COLORKEY);
+        if exclude_from_capture {
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        }
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+    Some(hwnd)
+}
+
+unsafe extern "system" fn scroll_border_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let w = rc.right - rc.left;
+            let h = rc.bottom - rc.top;
+
+            // 外 1px 深色极细对比轮廓 -> 内 2px 冰晶蔚蓝 #3AA2FF -> 中心品红全透明
+            let br_halo = CreateSolidBrush(COLORREF(0x00181410));
+            let br_blue = CreateSolidBrush(COLORREF(0x00FFA23A)); // COLORREF 为 BGR：#3AA2FF
+            let br_key = CreateSolidBrush(COLORREF(0x00FF00FF));
+
+            let _ = FillRect(hdc, &rc, br_halo);
+            let inner1 = RECT { left: 1, top: 1, right: (w - 1).max(1), bottom: (h - 1).max(1) };
+            let _ = FillRect(hdc, &inner1, br_blue);
+            let inner2 = RECT { left: 3, top: 3, right: (w - 3).max(3), bottom: (h - 3).max(3) };
+            let _ = FillRect(hdc, &inner2, br_key);
+
+            let _ = DeleteObject(br_halo.into());
+            let _ = DeleteObject(br_blue.into());
+            let _ = DeleteObject(br_key.into());
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
 
 struct ScrollCaptureState {
     owner_hwnd: HWND,
     hwnd: HWND,
+    border_hwnd: Option<HWND>,
     cap_x: i32,
     cap_y: i32,
     cap_w: i32,
     cap_h: i32,
     theme: ThemeMode,
+    beautify_preset: BeautifyPreset,
     stitcher: Option<ScrollStitcher>,
+    thumb_buf: Option<BgraBuffer>,
+    thumb_dirty: bool,
+    viewport: ScrollPreviewViewport,
+    pointer_inside: bool,
+    tracking_mouse: bool,
     auto_scrolling: bool,
+    at_bottom_notice: bool,
     no_change_ticks: u32,
+    last_stitch_at: Instant,
+    demo_mode: bool,
+
+    // 渲染资源
     d2d: ID2D1Factory,
     #[allow(dead_code)]
     dwrite: IDWriteFactory,
     rt: Option<ID2D1HwndRenderTarget>,
+    thumb_bmp: Option<ID2D1Bitmap>,
+    stroke_15: ID2D1StrokeStyle,
+    fmt_title: IDWriteTextFormat,
     fmt_body: IDWriteTextFormat,
+    fmt_btn: IDWriteTextFormat,
     fmt_mono: IDWriteTextFormat,
+    fmt_caption: IDWriteTextFormat,
+    fmt_caption_right: IDWriteTextFormat,
+    hits: Vec<ScrollHit>,
+    hovered: ScrollBtn,
+}
+
+fn current_monitor_work_area(cap_x: i32, cap_y: i32, cap_w: i32, cap_h: i32) -> (i32, i32, i32, i32) {
+    let rc = RECT {
+        left: cap_x,
+        top: cap_y,
+        right: cap_x + cap_w,
+        bottom: cap_y + cap_h,
+    };
+    unsafe {
+        let mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            return (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom);
+        }
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        (vx, vy, vx + vw, vy + vh)
+    }
 }
 
 pub fn launch_scroll_capture(
@@ -2254,20 +2490,77 @@ pub fn launch_scroll_capture(
     cap_w: i32,
     cap_h: i32,
     theme: ThemeMode,
-    _beautify_preset: BeautifyPreset,
+    beautify_preset: BeautifyPreset,
 ) {
     let Some(first) = capture_screen_rect(cap_x, cap_y, cap_w, cap_h) else {
         return;
     };
-    let hinst = unsafe {
-        let Ok(h) = GetModuleHandleW(None) else { return };
-        h
-    };
-    let cls = wide_z("DachuiScrollCaptureBarClass");
+    let stitcher = ScrollStitcher::new(&first);
+    let _ = launch_scroll_capture_internal(
+        owner_hwnd,
+        cap_x,
+        cap_y,
+        cap_w,
+        cap_h,
+        theme,
+        beautify_preset,
+        stitcher,
+        true,
+        false,
+    );
+}
+
+/// 真机自查专用入口：用真实多帧拼接后的 ScrollStitcher 启动真实双窗口（选区蓝框 + 右侧实时预览窗）
+pub fn launch_scroll_capture_demo(
+    cap_x: i32,
+    cap_y: i32,
+    cap_w: i32,
+    cap_h: i32,
+    theme: ThemeMode,
+    stitcher: ScrollStitcher,
+) -> Option<(HWND, Option<HWND>)> {
+    launch_scroll_capture_internal(
+        HWND::default(),
+        cap_x,
+        cap_y,
+        cap_w,
+        cap_h,
+        theme,
+        BeautifyPreset::IceBlue,
+        stitcher,
+        false,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launch_scroll_capture_internal(
+    owner_hwnd: HWND,
+    cap_x: i32,
+    cap_y: i32,
+    cap_w: i32,
+    cap_h: i32,
+    theme: ThemeMode,
+    beautify_preset: BeautifyPreset,
+    stitcher: ScrollStitcher,
+    exclude_from_capture: bool,
+    demo_mode: bool,
+) -> Option<(HWND, Option<HWND>)> {
+    let hinst = unsafe { GetModuleHandleW(None).ok()? };
+    let border_hwnd = spawn_scroll_border_window(
+        hinst,
+        cap_x,
+        cap_y,
+        cap_w,
+        cap_h,
+        exclude_from_capture,
+    );
+
+    let cls = wide_z("DachuiScrollPreviewClass");
     let wc = WNDCLASSW {
         lpfnWndProc: Some(scroll_bar_wnd_proc),
         hInstance: hinst.into(),
-        hCursor: unsafe { LoadCursorW(None, IDC_HAND).unwrap_or_default() },
+        hCursor: unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() },
         lpszClassName: PCWSTR(cls.as_ptr()),
         ..Default::default()
     };
@@ -2275,22 +2568,15 @@ pub fn launch_scroll_capture(
         RegisterClassW(&wc);
     }
 
-    let bar_w = 246;
-    let bar_h = 152;
-    let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
-    let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
-    let bar_x = if cap_x + cap_w + 14 + bar_w <= vx + vw {
-        cap_x + cap_w + 14
-    } else {
-        (cap_x - bar_w - 14).max(vx + 10)
-    };
-    let bar_y = cap_y.max(20);
+    let (wl, wt, wr, wb) = current_monitor_work_area(cap_x, cap_y, cap_w, cap_h);
+    let (bar_x, bar_y, bar_w, bar_h) =
+        compute_scroll_preview_rect(cap_x, cap_y, cap_w, cap_h, wl, wt, wr, wb);
 
-    let Ok(hwnd) = (unsafe {
+    let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             PCWSTR(cls.as_ptr()),
-            PCWSTR(wide_z("大锤长截图").as_ptr()),
+            PCWSTR(wide_z("大锤长截图 · 实时预览").as_ptr()),
             WS_POPUP | WS_VISIBLE,
             bar_x,
             bar_y,
@@ -2301,82 +2587,186 @@ pub fn launch_scroll_capture(
             Some(hinst.into()),
             None,
         )
-    }) else {
-        return;
+        .ok()?
     };
     apply_dwm_attributes(hwnd, theme.is_dark());
-
-    let Ok(d2d) = (unsafe { D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }) else {
-        return;
-    };
-    let Ok(dwrite) = (unsafe { DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED) }) else {
-        return;
-    };
-    let fam_b = wide_z("Microsoft YaHei UI");
-    let fam_m = wide_z("Consolas");
-    let loc = wide_z("zh-CN");
-    let Ok(fmt_body) = (unsafe {
-        dwrite.CreateTextFormat(PCWSTR(fam_b.as_ptr()), None, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13.0, PCWSTR(loc.as_ptr()))
-    }) else { return };
-    let Ok(fmt_mono) = (unsafe {
-        dwrite.CreateTextFormat(PCWSTR(fam_m.as_ptr()), None, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.0, PCWSTR(loc.as_ptr()))
-    }) else { return };
-    unsafe {
-        let _ = fmt_body.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        let _ = fmt_body.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        let _ = fmt_mono.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        let _ = fmt_mono.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    if exclude_from_capture {
+        unsafe {
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        }
     }
+
+    let d2d: ID2D1Factory =
+        unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).ok()? };
+    let dwrite: IDWriteFactory =
+        unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()? };
+    let sp = D2D1_STROKE_STYLE_PROPERTIES {
+        startCap: D2D1_CAP_STYLE_ROUND,
+        endCap: D2D1_CAP_STYLE_ROUND,
+        dashCap: D2D1_CAP_STYLE_ROUND,
+        lineJoin: D2D1_LINE_JOIN_ROUND,
+        miterLimit: 10.0,
+        ..Default::default()
+    };
+    let stroke_15 = unsafe { d2d.CreateStrokeStyle(&sp, None).ok()? };
+
+    let make_fmt = |fam: &str, wt_f, sz: f32, align| -> Option<IDWriteTextFormat> {
+        let f = wide_z(fam);
+        let loc = wide_z("zh-CN");
+        let tf = unsafe {
+            dwrite
+                .CreateTextFormat(
+                    PCWSTR(f.as_ptr()),
+                    None,
+                    wt_f,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    sz.max(FONT_MIN_DIP),
+                    PCWSTR(loc.as_ptr()),
+                )
+                .ok()?
+        };
+        unsafe {
+            let _ = tf.SetTextAlignment(align);
+            let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let _ = tf.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        }
+        Some(tf)
+    };
+
+    let ui = "Microsoft YaHei UI";
+    let fmt_title = make_fmt(ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.5, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+    let fmt_body = make_fmt(ui, DWRITE_FONT_WEIGHT_REGULAR, 12.5, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+    let fmt_btn = make_fmt(ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.0, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+    let fmt_mono = make_fmt("Consolas", DWRITE_FONT_WEIGHT_MEDIUM, 12.0, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+    let fmt_caption = make_fmt(ui, DWRITE_FONT_WEIGHT_REGULAR, 12.0, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+    let fmt_caption_right = make_fmt(ui, DWRITE_FONT_WEIGHT_REGULAR, 12.0, DWRITE_TEXT_ALIGNMENT_TRAILING)?;
+
+    // 生成初始 2x 清晰度缩略图，默认自动吸底跟随最新拼接画面
+    let init_thumb = stitcher.build_preview_thumbnail(464);
+    let view_h = (bar_h as f32 - SCROLL_HEADER_H - SCROLL_FOOTER_H - 16.0).max(80.0);
+    let scaled_h = (init_thumb.height as f32) * ((bar_w as f32 - 20.0) / init_thumb.width.max(1) as f32);
+    let mut vp = ScrollPreviewViewport::default();
+    vp.sync_content_height(scaled_h, view_h);
 
     let st = Box::new(ScrollCaptureState {
         owner_hwnd,
         hwnd,
+        border_hwnd,
         cap_x,
         cap_y,
         cap_w,
         cap_h,
         theme,
-        stitcher: Some(ScrollStitcher::new(&first)),
+        beautify_preset,
+        stitcher: Some(stitcher),
+        thumb_buf: Some(init_thumb),
+        thumb_dirty: true,
+        viewport: vp,
+        pointer_inside: false,
+        tracking_mouse: false,
         auto_scrolling: false,
+        at_bottom_notice: false,
         no_change_ticks: 0,
+        last_stitch_at: Instant::now(),
+        demo_mode,
         d2d,
         dwrite,
         rt: None,
+        thumb_bmp: None,
+        stroke_15,
+        fmt_title,
         fmt_body,
+        fmt_btn,
         fmt_mono,
+        fmt_caption,
+        fmt_caption_right,
+        hits: Vec::with_capacity(8),
+        hovered: ScrollBtn::None,
     });
+
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(st) as isize);
-        let _ = SetTimer(Some(hwnd), 88, 220, None);
+        if !demo_mode {
+            // 100ms 高响应采样：支持手动自由滚轮自动拼接与自动滚屏双模式
+            let _ = SetTimer(Some(hwnd), SCROLL_TIMER_ID, 100, None);
+        }
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
+    Some((hwnd, border_hwnd))
 }
 
 impl ScrollCaptureState {
+    fn preview_inner_metrics(&self, wf: f32, hf: f32) -> (D2D_RECT_F, f32, f32) {
+        let view_r = d2d_rect(10.0, SCROLL_HEADER_H + 8.0, wf - 10.0, hf - SCROLL_FOOTER_H - 8.0);
+        let view_w = (view_r.right - view_r.left).max(40.0);
+        let view_h = (view_r.bottom - view_r.top).max(60.0);
+        let content_h = self
+            .thumb_buf
+            .as_ref()
+            .map(|t| (t.height as f32) * (view_w / t.width.max(1) as f32))
+            .unwrap_or(view_h);
+        (view_r, view_h, content_h)
+    }
+
+    fn refresh_thumbnail(&mut self) {
+        if let Some(st) = &self.stitcher {
+            self.thumb_buf = Some(st.build_preview_thumbnail(464));
+            self.thumb_dirty = true;
+        }
+    }
+
     fn sample_and_stitch(&mut self) {
+        if self.demo_mode {
+            return;
+        }
+        let mut need_repaint = false;
         if let Some(frame) = capture_screen_rect(self.cap_x, self.cap_y, self.cap_w, self.cap_h) {
             if let Some(st) = &mut self.stitcher {
                 let added = st.append_frame(&frame);
+                let hit_limit = st.reached_limit;
                 if added > 0 {
                     self.no_change_ticks = 0;
-                    unsafe {
-                        let _ = InvalidateRect(Some(self.hwnd), None, false);
-                    }
-                } else if self.auto_scrolling {
-                    self.no_change_ticks += 1;
-                    if self.no_change_ticks >= 4 {
-                        // 连续 4 次无新增高度 -> 已滚到底部，自动停止滚屏
+                    self.at_bottom_notice = false;
+                    self.last_stitch_at = Instant::now();
+                    self.refresh_thumbnail();
+                    let mut rc = RECT::default();
+                    unsafe { let _ = GetClientRect(self.hwnd, &mut rc); }
+                    let (_, view_h, content_h) = self.preview_inner_metrics(
+                        (rc.right - rc.left).max(1) as f32,
+                        (rc.bottom - rc.top).max(1) as f32,
+                    );
+                    self.viewport
+                        .on_new_content_stitched(content_h, view_h, self.pointer_inside);
+                    need_repaint = true;
+                } else {
+                    if hit_limit && self.auto_scrolling {
                         self.auto_scrolling = false;
-                        unsafe {
-                            let _ = InvalidateRect(Some(self.hwnd), None, false);
+                        need_repaint = true;
+                    } else if self.auto_scrolling {
+                        self.no_change_ticks += 1;
+                        if self.no_change_ticks >= 9 {
+                            self.auto_scrolling = false;
+                            self.at_bottom_notice = true;
+                            need_repaint = true;
                         }
                     }
                 }
             }
         }
-        if self.auto_scrolling {
-            // 温和发送向下滚轮事件驱动下方窗口滚动
+        // 渐隐微蓝拼接反馈条（380ms 后刷新一次清掉）
+        if self.last_stitch_at.elapsed().as_millis() <= 460 {
+            need_repaint = true;
+        }
+        if need_repaint {
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
+        }
+
+        // 每 2 个 tick (~200ms) 温和发一次向下滚轮，保证丝滑流畅且不漏帧
+        if self.auto_scrolling && self.no_change_ticks % 2 == 0 {
             let input = INPUT {
                 r#type: INPUT_MOUSE,
                 Anonymous: INPUT_0 {
@@ -2417,6 +2807,71 @@ impl ScrollCaptureState {
         }
     }
 
+    fn finish_to_sticky(&mut self) {
+        if let Some(stitcher) = self.stitcher.take() {
+            let final_buf = stitcher.into_buffer();
+            let _ = spawn_sticky_window(
+                self.owner_hwnd,
+                final_buf,
+                self.cap_x,
+                self.cap_y,
+                self.theme,
+                self.beautify_preset,
+            );
+        }
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+
+    fn save_current_png(&mut self) {
+        let Some(st) = &self.stitcher else { return };
+        let buf = st.clone_buffer();
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let def_name = format!("dachui_scroll_{ts}.png");
+        if let Some(path) = save_file_dialog(
+            self.hwnd,
+            "保存滚动长截图 · 大锤看图",
+            &def_name,
+            &[("PNG 图像 (*.png)", "*.png")],
+            "png",
+        ) {
+            if let Ok(png) = buf.encode_clean_png() {
+                if std::fs::write(&path, png).is_ok() {
+                    if !self.owner_hwnd.0.is_null() {
+                        let msg = Box::into_raw(Box::new(format!(
+                            "已保存滚动长截图 ({}×{})",
+                            buf.width, buf.height
+                        )));
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(self.owner_hwnd),
+                                WM_APP_CAPTURE_TOAST,
+                                WPARAM(msg as usize),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                    unsafe {
+                        let _ = DestroyWindow(self.hwnd);
+                    }
+                }
+            }
+        }
+    }
+
+    fn hit_test(&self, x: f32, y: f32) -> ScrollBtn {
+        for h in self.hits.iter().rev() {
+            if x >= h.rect.left && x <= h.rect.right && y >= h.rect.top && y <= h.rect.bottom {
+                return h.id;
+            }
+        }
+        ScrollBtn::None
+    }
+
     fn render(&mut self) {
         let mut rc = RECT::default();
         unsafe { let _ = GetClientRect(self.hwnd, &mut rc); }
@@ -2438,63 +2893,272 @@ impl ScrollCaptureState {
                 presentOptions: D2D1_PRESENT_OPTIONS_NONE,
             };
             self.rt = unsafe { self.d2d.CreateHwndRenderTarget(&props, &hp).ok() };
+            self.thumb_dirty = true;
         }
         let Some(rt) = self.rt.clone() else { return };
+
+        if self.thumb_dirty {
+            if let Some(tb) = &self.thumb_buf {
+                let bp = D2D1_BITMAP_PROPERTIES {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                };
+                self.thumb_bmp = unsafe {
+                    rt.CreateBitmap(
+                        D2D_SIZE_U { width: tb.width, height: tb.height },
+                        Some(tb.data.as_ptr() as *const _),
+                        tb.width * 4,
+                        &bp,
+                    )
+                    .ok()
+                };
+            }
+            self.thumb_dirty = false;
+        }
+
         let pal = palette(self.theme);
         let wf = w as f32;
         let hf = h as f32;
-        let (sw, sh, frames) = self
+        self.hits.clear();
+
+        let (sw, sh, frames, reached_limit) = self
             .stitcher
             .as_ref()
-            .map(|s| (s.width, s.height, s.frames_merged))
-            .unwrap_or((0, 0, 0));
+            .map(|s| (s.width, s.height, s.frames_merged, s.reached_limit))
+            .unwrap_or((0, 0, 0, false));
+        let (view_r, view_h, content_h) = self.preview_inner_metrics(wf, hf);
+        self.viewport.sync_content_height(content_h, view_h);
+        let max_scroll = ScrollPreviewViewport::max_scroll(content_h, view_h);
 
         unsafe {
             rt.BeginDraw();
-            rt.Clear(Some(&pal.float_bg));
-            if let Ok(bd) = rt.CreateSolidColorBrush(&pal.border_strong, None) {
-                rt.DrawRectangle(&d2d_rect(0.5, 0.5, wf - 0.5, hf - 0.5), &bd, 1.0, None);
-            }
-            let title = wide_slice("滚动长截图 · 滚动鼠标自动拼接");
-            let stats = wide_slice(&format!("{sw} × {sh} px · 已拼接 {frames} 帧"));
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+            rt.Clear(Some(&pal.card_bg));
+
+            // 1. 顶部精简抬头（54px）：「实时预览」+ 「已拼 N 帧」胶囊 + 等宽像素尺寸 + 实时状态
             if let Ok(tp) = rt.CreateSolidColorBrush(&pal.text_primary, None) {
-                rt.DrawText(&title, &self.fmt_body, &d2d_rect(10.0, 12.0, wf - 10.0, 36.0), &tp, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                rt.DrawText(
+                    &wide_slice("实时预览"),
+                    &self.fmt_title,
+                    &d2d_rect(14.0, 8.0, 120.0, 28.0),
+                    &tp,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
             }
-            if let Ok(ts) = rt.CreateSolidColorBrush(&pal.accent, None) {
-                rt.DrawText(&stats, &self.fmt_mono, &d2d_rect(10.0, 38.0, wf - 10.0, 62.0), &ts, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            let pill_r = d2d_rect(wf - 84.0, 8.0, wf - 12.0, 28.0);
+            if let Ok(bg) = rt.CreateSolidColorBrush(&pal.accent_soft, None) {
+                rt.FillRoundedRectangle(&rrect(pill_r, RADIUS_KEYCAP), &bg);
+            }
+            if let Ok(ac) = rt.CreateSolidColorBrush(&pal.accent, None) {
+                rt.DrawText(
+                    &wide_slice(&format!("已拼 {frames} 帧")),
+                    &self.fmt_caption,
+                    &pill_r,
+                    &ac,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+            if let Ok(ts) = rt.CreateSolidColorBrush(&pal.text_secondary, None) {
+                rt.DrawText(
+                    &wide_slice(&format!("{sw} × {sh}")),
+                    &self.fmt_mono,
+                    &d2d_rect(14.0, 30.0, 134.0, 48.0),
+                    &ts,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+            let (status_txt, status_col) = if reached_limit {
+                ("已达上限 · 点完成", pal.warning)
+            } else if self.at_bottom_notice {
+                ("已到底部 · 点完成", pal.accent)
+            } else if self.auto_scrolling {
+                ("自动滚屏中…", pal.accent)
+            } else if max_scroll > 4.0 && !self.viewport.auto_follow_bottom {
+                ("回看中 · 滚轮浏览", pal.text_secondary)
+            } else {
+                ("滚动页面自动拼接", pal.text_muted)
+            };
+            if let Ok(sc) = rt.CreateSolidColorBrush(&status_col, None) {
+                rt.DrawText(
+                    &wide_slice(status_txt),
+                    &self.fmt_caption_right,
+                    &d2d_rect(116.0, 30.0, wf - 12.0, 48.0),
+                    &sc,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+            if let Ok(hl) = rt.CreateSolidColorBrush(&pal.hairline, None) {
+                rt.DrawLine(pt(0.0, SCROLL_HEADER_H - 0.5), pt(wf, SCROLL_HEADER_H - 0.5), &hl, 1.0, None);
             }
 
-            // 按钮 1：自动滚屏
-            let b_auto = d2d_rect(14.0, 72.0, wf - 14.0, 102.0);
-            if let Ok(bg) = rt.CreateSolidColorBrush(&if self.auto_scrolling { pal.accent_soft } else { pal.subtle_bg }, None) {
-                rt.FillRoundedRectangle(&rrect(b_auto, RADIUS_BUTTON), &bg);
+            // 2. 核心实时生长长图缩略预览画布（中性暗槽 + 抗锯齿完整长图 + 极细滚轮指示条）
+            let well_r = d2d_rect(8.0, SCROLL_HEADER_H + 6.0, wf - 8.0, hf - SCROLL_FOOTER_H - 6.0);
+            if let Ok(bg) = rt.CreateSolidColorBrush(&pal.stage_bg, None) {
+                rt.FillRoundedRectangle(&rrect(well_r, RADIUS_BUTTON), &bg);
             }
-            let auto_lbl = wide_slice(if self.auto_scrolling { "停止自动滚屏" } else { "自动向下滚屏" });
-            if let Ok(fg) = rt.CreateSolidColorBrush(&if self.auto_scrolling { pal.accent } else { pal.text_primary }, None) {
-                rt.DrawText(&auto_lbl, &self.fmt_body, &b_auto, &fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            if let Ok(hl) = rt.CreateSolidColorBrush(&pal.hairline, None) {
+                rt.DrawRoundedRectangle(&rrect(well_r, RADIUS_BUTTON), &hl, 1.0, None);
             }
 
-            // 按钮 2：取消 / 完成
-            let b_cancel = d2d_rect(14.0, 110.0, wf * 0.5 - 5.0, 140.0);
-            let b_done = d2d_rect(wf * 0.5 + 5.0, 110.0, wf - 14.0, 140.0);
-            if let Ok(bg) = rt.CreateSolidColorBrush(&pal.subtle_bg, None) {
-                rt.FillRoundedRectangle(&rrect(b_cancel, RADIUS_BUTTON), &bg);
+            rt.PushAxisAlignedClip(&view_r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            if let Some(bmp) = &self.thumb_bmp {
+                let dest = d2d_rect(
+                    view_r.left,
+                    view_r.top - self.viewport.scroll_y,
+                    view_r.right,
+                    view_r.top - self.viewport.scroll_y + content_h,
+                );
+                rt.DrawBitmap(bmp, Some(&dest), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
             }
-            if let Ok(bg) = rt.CreateSolidColorBrush(&pal.primary_btn_bg, None) {
-                rt.FillRoundedRectangle(&rrect(b_done, RADIUS_BUTTON), &bg);
+            // 极细自定义滚动条指示器
+            if max_scroll > 2.0 {
+                let track_h = (view_h - 8.0).max(24.0);
+                let thumb_h = (track_h * (view_h / content_h.max(1.0))).clamp(22.0, track_h);
+                let ratio = (self.viewport.scroll_y / max_scroll).clamp(0.0, 1.0);
+                let ty = view_r.top + 4.0 + (track_h - thumb_h) * ratio;
+                let tr = d2d_rect(view_r.right - 5.5, ty, view_r.right - 2.0, ty + thumb_h);
+                if let Ok(sb) = rt.CreateSolidColorBrush(&rgba(0xFFFFFF, if pal.is_dark { 0.34 } else { 0.45 }), None) {
+                    rt.FillRoundedRectangle(&rrect(tr, 2.0), &sb);
+                }
             }
-            if let Ok(fg) = rt.CreateSolidColorBrush(&pal.text_primary, None) {
-                rt.DrawText(&wide_slice("取消"), &self.fmt_body, &b_cancel, &fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            // 新帧拼接瞬间的克制微蓝底边进度线
+            let elapsed_ms = self.last_stitch_at.elapsed().as_millis();
+            if self.demo_mode || elapsed_ms < 360 {
+                let alpha = if self.demo_mode {
+                    0.85
+                } else {
+                    (1.0 - elapsed_ms as f32 / 360.0).clamp(0.0, 1.0)
+                };
+                if let Ok(pb) = rt.CreateSolidColorBrush(&rgba(0x3AA2FF, alpha), None) {
+                    rt.FillRectangle(&d2d_rect(view_r.left, view_r.bottom - 2.5, view_r.right, view_r.bottom), &pb);
+                }
+            }
+            rt.PopAxisAlignedClip();
+
+            // 3. 底部极简操作条（86px，两行：自动滚动 + 贴图/另存/取消图标 + #1F7AE0 白字主钮「完成并复制」）
+            let foot_top = hf - SCROLL_FOOTER_H;
+            if let Ok(hl) = rt.CreateSolidColorBrush(&pal.hairline, None) {
+                rt.DrawLine(pt(0.0, foot_top + 0.5), pt(wf, foot_top + 0.5), &hl, 1.0, None);
+            }
+
+            // 第一行：自动滚动/暂停 + 贴图 + 另存 + 取消
+            let r1_t = foot_top + 9.0;
+            let r1_b = r1_t + 30.0;
+            let b_auto = d2d_rect(10.0, r1_t, wf - 122.0, r1_b);
+            let b_pin = d2d_rect(wf - 114.0, r1_t, wf - 82.0, r1_b);
+            let b_save = d2d_rect(wf - 78.0, r1_t, wf - 46.0, r1_b);
+            let b_cancel = d2d_rect(wf - 42.0, r1_t, wf - 10.0, r1_b);
+            self.hits.push(ScrollHit { id: ScrollBtn::AutoToggle, rect: b_auto });
+            self.hits.push(ScrollHit { id: ScrollBtn::PinSticky, rect: b_pin });
+            self.hits.push(ScrollHit { id: ScrollBtn::SavePng, rect: b_save });
+            self.hits.push(ScrollHit { id: ScrollBtn::Cancel, rect: b_cancel });
+
+            let auto_bg = if self.auto_scrolling {
+                pal.accent_soft
+            } else if self.hovered == ScrollBtn::AutoToggle {
+                pal.subtle_hover
+            } else {
+                pal.subtle_bg
+            };
+            if let Ok(b) = rt.CreateSolidColorBrush(&auto_bg, None) {
+                rt.FillRoundedRectangle(&rrect(b_auto, RADIUS_BUTTON), &b);
+            }
+            let auto_fg = if self.auto_scrolling { pal.accent } else { pal.text_primary };
+            if let Ok(fg) = rt.CreateSolidColorBrush(&auto_fg, None) {
+                let lbl = if self.auto_scrolling { "暂停自动滚" } else { "自动滚动" };
+                rt.DrawText(&wide_slice(lbl), &self.fmt_body, &b_auto, &fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            }
+
+            // 三个纯单色线性矢量图标按钮：贴图(T) / 另存(Ctrl+S) / 取消(Esc)
+            for (btn_id, br_rect) in [
+                (ScrollBtn::PinSticky, b_pin),
+                (ScrollBtn::SavePng, b_save),
+                (ScrollBtn::Cancel, b_cancel),
+            ] {
+                let hov = self.hovered == btn_id;
+                let bg_c = if hov { pal.subtle_hover } else { pal.subtle_bg };
+                if let Ok(b) = rt.CreateSolidColorBrush(&bg_c, None) {
+                    rt.FillRoundedRectangle(&rrect(br_rect, RADIUS_BUTTON), &b);
+                }
+                let fg_c = if btn_id == ScrollBtn::Cancel && hov { pal.danger } else { pal.text_primary };
+                if let Ok(ic) = rt.CreateSolidColorBrush(&fg_c, None) {
+                    let cx = (br_rect.left + br_rect.right) * 0.5;
+                    let cy = (br_rect.top + br_rect.bottom) * 0.5;
+                    match btn_id {
+                        ScrollBtn::PinSticky => {
+                            // 纯单色线性图钉图标
+                            rt.DrawLine(pt(cx - 4.0, cy - 5.0), pt(cx + 4.0, cy - 5.0), &ic, 1.5, Some(&self.stroke_15));
+                            rt.DrawLine(pt(cx - 2.6, cy - 5.0), pt(cx - 3.4, cy + 0.5), &ic, 1.4, Some(&self.stroke_15));
+                            rt.DrawLine(pt(cx + 2.6, cy - 5.0), pt(cx + 3.4, cy + 0.5), &ic, 1.4, Some(&self.stroke_15));
+                            rt.DrawLine(pt(cx - 5.0, cy + 0.5), pt(cx + 5.0, cy + 0.5), &ic, 1.5, Some(&self.stroke_15));
+                            rt.DrawLine(pt(cx, cy + 0.5), pt(cx, cy + 6.0), &ic, 1.5, Some(&self.stroke_15));
+                        }
+                        ScrollBtn::SavePng => {
+                            // 纯单色线性向下保存图标
+                            rt.DrawLine(pt(cx, cy - 5.2), pt(cx, cy + 2.0), &ic, 1.5, Some(&self.stroke_15));
+                            rt.DrawLine(pt(cx - 3.2, cy - 1.0), pt(cx, cy + 2.3), &ic, 1.5, Some(&self.stroke_15));
+                            rt.DrawLine(pt(cx + 3.2, cy - 1.0), pt(cx, cy + 2.3), &ic, 1.5, Some(&self.stroke_15));
+                            rt.DrawLine(pt(cx - 5.2, cy + 5.2), pt(cx + 5.2, cy + 5.2), &ic, 1.5, Some(&self.stroke_15));
+                        }
+                        ScrollBtn::Cancel => {
+                            rt.DrawLine(pt(cx - 4.2, cy - 4.2), pt(cx + 4.2, cy + 4.2), &ic, 1.5, Some(&self.stroke_15));
+                            rt.DrawLine(pt(cx + 4.2, cy - 4.2), pt(cx - 4.2, cy + 4.2), &ic, 1.5, Some(&self.stroke_15));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            // 第二行：全宽主操作按钮 #1F7AE0 白字「完成并复制」
+            let b_done = d2d_rect(10.0, r1_b + 7.0, wf - 10.0, hf - 9.0);
+            self.hits.push(ScrollHit { id: ScrollBtn::DoneCopy, rect: b_done });
+            let done_bg = if self.hovered == ScrollBtn::DoneCopy {
+                pal.primary_btn_hover
+            } else {
+                pal.primary_btn_bg
+            };
+            if let Ok(b) = rt.CreateSolidColorBrush(&done_bg, None) {
+                rt.FillRoundedRectangle(&rrect(b_done, RADIUS_BUTTON), &b);
             }
             if let Ok(fg) = rt.CreateSolidColorBrush(&pal.on_accent, None) {
-                rt.DrawText(&wide_slice("完成并复制"), &self.fmt_body, &b_done, &fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                rt.DrawText(
+                    &wide_slice("完成并复制"),
+                    &self.fmt_btn,
+                    &b_done,
+                    &fg,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
             }
-            let _ = rt.EndDraw(None, None);
+
+            // 窗口外缘 1px 柔和细描边（12px 圆角对齐 Win11 DWM）
+            if let Ok(bd) = rt.CreateSolidColorBrush(&pal.border_strong, None) {
+                rt.DrawRoundedRectangle(&rrect(d2d_rect(0.5, 0.5, wf - 0.5, hf - 0.5), RADIUS_WINDOW), &bd, 1.0, None);
+            }
+
+            if rt.EndDraw(None, None).is_err() {
+                self.rt = None;
+                self.thumb_bmp = None;
+                self.thumb_dirty = true;
+            }
         }
     }
 }
 
-unsafe extern "system" fn scroll_bar_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn scroll_bar_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ScrollCaptureState;
     if ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -2510,42 +3174,105 @@ unsafe extern "system" fn scroll_bar_wnd_proc(hwnd: HWND, msg: u32, wparam: WPAR
             LRESULT(0)
         }
         WM_TIMER => {
-            if wparam.0 == 88 {
+            if wparam.0 == SCROLL_TIMER_ID {
                 st.sample_and_stitch();
             }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            st.pointer_inside = true;
+            if !st.tracking_mouse {
+                st.tracking_mouse = true;
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+            }
+            let x = loword_i16(lparam.0) as f32;
+            let y = hiword_i16(lparam.0) as f32;
+            let hit = st.hit_test(x, y);
+            if hit != st.hovered {
+                st.hovered = hit;
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            st.tracking_mouse = false;
+            st.pointer_inside = false;
+            if st.hovered != ScrollBtn::None {
+                st.hovered = ScrollBtn::None;
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            let cur = if st.hovered != ScrollBtn::None { IDC_HAND } else { IDC_ARROW };
+            if let Ok(c) = LoadCursorW(None, cur) {
+                SetCursor(Some(c));
+            }
+            LRESULT(1)
+        }
+        WM_MOUSEWHEEL => {
+            // 鼠标悬停预览栏滚动滚轮可自由上下回看整张拼接中的长图
+            let delta = hiword_i16(wparam.0 as isize) as f32;
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let (_, view_h, content_h) = st.preview_inner_metrics(
+                (rc.right - rc.left).max(1) as f32,
+                (rc.bottom - rc.top).max(1) as f32,
+            );
+            st.viewport.wheel_scroll(-(delta / 120.0) * 56.0, content_h, view_h);
+            let _ = InvalidateRect(Some(hwnd), None, false);
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let x = loword_i16(lparam.0) as f32;
             let y = hiword_i16(lparam.0) as f32;
-            let mut rc = RECT::default();
-            let _ = GetClientRect(hwnd, &mut rc);
-            let wf = (rc.right - rc.left) as f32;
-            if y >= 72.0 && y <= 102.0 {
-                st.auto_scrolling = !st.auto_scrolling;
-                st.no_change_ticks = 0;
-                let _ = InvalidateRect(Some(hwnd), None, false);
-            } else if y >= 110.0 && y <= 140.0 {
-                if x < wf * 0.5 {
-                    let _ = DestroyWindow(hwnd);
-                } else {
-                    st.finish_and_deliver();
+            match st.hit_test(x, y) {
+                ScrollBtn::AutoToggle => {
+                    st.auto_scrolling = !st.auto_scrolling;
+                    st.no_change_ticks = 0;
+                    st.at_bottom_notice = false;
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
+                ScrollBtn::PinSticky => st.finish_to_sticky(),
+                ScrollBtn::SavePng => st.save_current_png(),
+                ScrollBtn::Cancel => {
+                    let _ = DestroyWindow(hwnd);
+                }
+                ScrollBtn::DoneCopy => st.finish_and_deliver(),
+                ScrollBtn::None => {}
             }
             LRESULT(0)
         }
         WM_KEYDOWN => {
-            if wparam.0 as u16 == VK_ESCAPE.0 {
+            let vk = wparam.0 as u16;
+            if vk == VK_ESCAPE.0 {
                 let _ = DestroyWindow(hwnd);
-            } else if wparam.0 as u16 == VK_RETURN.0 {
+            } else if vk == VK_RETURN.0 {
                 st.finish_and_deliver();
+            } else if vk == b'T' as u16 {
+                st.finish_to_sticky();
+            } else if vk == b'S' as u16 && key_down(VK_CONTROL.0 as i32) {
+                st.save_current_png();
             }
             LRESULT(0)
         }
         WM_DESTROY => {
-            let _ = KillTimer(Some(hwnd), 88);
+            let _ = KillTimer(Some(hwnd), SCROLL_TIMER_ID);
+            if let Some(bh) = st.border_hwnd.take() {
+                let _ = DestroyWindow(bh);
+            }
+            let quit = st.demo_mode;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             drop(Box::from_raw(ptr));
+            if quit {
+                PostQuitMessage(0);
+            }
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -2573,5 +3300,48 @@ mod tests {
         // Outside all -> falls back to full desktop
         let hit_bg = pick_best_snap_rect(&rects, 1800, 50, full);
         assert_eq!(hit_bg, full);
+    }
+
+    #[test]
+    fn scroll_preview_dock_avoids_right_overflow_and_mirrors_left_or_inner() {
+        // 1. 右侧空间充足 -> 优先吸附选区右侧（间距 12px）
+        let (x1, y1, w1, h1) = compute_scroll_preview_rect(180, 100, 900, 620, 0, 0, 1920, 1040);
+        assert_eq!(x1, 180 + 900 + SCROLL_PREVIEW_GAP);
+        assert_eq!(y1, 100);
+        assert_eq!(w1, SCROLL_PREVIEW_WIDTH);
+        assert_eq!(h1, 620);
+
+        // 2. 右侧空间不足 256px，但左侧空间充足 -> 自动镜像吸附左侧
+        let (x2, _, _, _) = compute_scroll_preview_rect(900, 100, 920, 620, 0, 0, 1920, 1040);
+        assert_eq!(x2, 900 - SCROLL_PREVIEW_GAP - SCROLL_PREVIEW_WIDTH);
+
+        // 3. 选区几乎占满全屏 -> 贴屏幕右侧内缘悬浮且不越出工作区
+        let (x3, y3, w3, h3) = compute_scroll_preview_rect(20, 20, 1880, 1000, 0, 0, 1920, 1040);
+        assert_eq!(x3, 1920 - SCROLL_PREVIEW_WIDTH - 12);
+        assert!(y3 >= 12 && y3 + h3 <= 1040 - 12);
+        assert_eq!(w3, SCROLL_PREVIEW_WIDTH);
+    }
+
+    #[test]
+    fn scroll_preview_viewport_auto_follows_bottom_and_allows_manual_inspect() {
+        let mut vp = ScrollPreviewViewport::default();
+        vp.sync_content_height(1200.0, 400.0);
+        assert_eq!(vp.scroll_y, 800.0);
+        assert!(vp.auto_follow_bottom);
+
+        // 鼠标上滚回看顶部 -> 暂停自动吸底
+        vp.wheel_scroll(-300.0, 1200.0, 400.0);
+        assert_eq!(vp.scroll_y, 500.0);
+        assert!(!vp.auto_follow_bottom);
+
+        // 指针仍在预览栏内时新帧拼入 -> 保持回看位置不打断用户
+        vp.on_new_content_stitched(1500.0, 400.0, true);
+        assert_eq!(vp.scroll_y, 500.0);
+        assert!(!vp.auto_follow_bottom);
+
+        // 指针移出预览栏后新帧拼入 -> 优雅恢复自动跟底
+        vp.on_new_content_stitched(1700.0, 400.0, false);
+        assert_eq!(vp.scroll_y, 1300.0);
+        assert!(vp.auto_follow_bottom);
     }
 }

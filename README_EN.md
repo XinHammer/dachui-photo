@@ -9,7 +9,7 @@
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4?style=flat-square" alt="Platform Windows x64" />
     <img src="https://img.shields.io/badge/Rust-1.85%2B%20(Edition%202024)-DEA584?style=flat-square" alt="Rust 1.85+" />
     <img src="https://img.shields.io/badge/cold%20start-29.1%20ms-2EA043?style=flat-square" alt="Cold Start 29.1 ms" />
-    <img src="https://img.shields.io/badge/portable-1.54%20MB-6E7681?style=flat-square" alt="Portable 1.54 MB" />
+    <img src="https://img.shields.io/badge/portable-1.55%20MB-6E7681?style=flat-square" alt="Portable 1.55 MB" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT License" /></a>
   </p>
 
@@ -22,7 +22,7 @@
 
 ## Why Dachui Photo?
 
-Most Windows photo viewers and screenshot suites either bundle a heavy Electron/WebView runtime or force you to juggle three separate tray utilities. **Dachui Photo** calls Win32, Direct2D, DirectWrite, and WinRT directly from pure Rust—combining instant image viewing, dual-image arena culling, multi-monitor magnetic screenshot annotation, offline WinRT OCR, CleanShot-style presentation framing, and full live-recorded hotkey customization into a single **~3.25 MB native executable (1.54 MB portable ZIP)** with zero network access and zero telemetry.
+Most Windows photo viewers and screenshot suites either bundle a heavy Electron/WebView runtime or force you to juggle three separate tray utilities. **Dachui Photo** calls Win32, Direct2D, DirectWrite, and WinRT directly from pure Rust—combining instant image viewing, dual-image arena culling, multi-monitor magnetic screenshot annotation, live-preview scrolling capture, offline WinRT OCR, CleanShot-style presentation framing, and full live-recorded hotkey customization into a single **~3.27 MB native executable (1.55 MB portable ZIP)** with zero network access and zero telemetry.
 
 ## Measured Performance (`v1.0.0`)
 
@@ -34,7 +34,7 @@ Benchmarked on Windows 11 x64 against the `v1.0.0` release build:
 | **50x Rapid Image Switching** | **4.48 ms / image** | Async background prefetch decoding + LRU cache, zero flicker |
 | **10,000-Image Folder First Paint** | **33.1 ms** | Async incremental directory enumeration without blocking UI |
 | **Silent Install (`/S`)** | **174.5 ms** | Native zero-UAC self-extracting installer with full HKCU registration |
-| **Portable Package Size** | **1.54 MB** | `Portable.zip` is 1.54 MB (~3.25 MB standalone EXE / 5.20 MB Setup EXE) |
+| **Portable Package Size** | **1.55 MB** | `Portable.zip` is 1.55 MB (~3.27 MB standalone EXE / 5.22 MB Setup EXE) |
 | **Runtime & Network Footprint** | **0 Electron / 0 WebView / 0 Telemetry** | Pure native Win32 + Direct2D + WinRT; 100% offline |
 
 ## Key Features
@@ -43,7 +43,7 @@ Benchmarked on Windows 11 x64 against the `v1.0.0` release build:
 - **Arena Dual-Image Sync Compare (`C`)**: Lock a defender image on the left and compare candidates on the right with **100% synchronized zoom & pan**. Press `1` to keep left or `2` to keep right and auto-advance.
 - **Zero-Dialog Culling + Multi-Step `Ctrl+Z` Undo**: Optimistically mark images for cleanup (`X` / `Delete`), favorite (`F`), or rotate (`R` / `Shift+R`) with zero confirmation popups and full stacked `Ctrl+Z` undo. Commit to the Windows Recycle Bin in one shot with `Ctrl+Shift+Delete`.
 - **Universal Settings Panel & 12 Live-Recorded Custom Hotkeys (`Ctrl+,`)**: Reach Settings from anywhere—via `Ctrl+,`, the top-bar gear icon, the `Ctrl+K` Command Palette, or the system tray menu. Click any keycap to live-record any single key or `Ctrl/Alt/Shift` shortcut across **12 customizable bindings** (2 global + 10 viewer/workflow actions), with conflict protection, `Esc` cancel / `Backspace` unbind, one-click reset to defaults, and instant sync across the Command Palette, context menu, and tray tooltip. The General tab also configures silent tray autostart, theme, wheel zoom/navigate mode, default beautifier backdrop, and one-click Windows Default Apps registration.
-- **Native Multi-Monitor Screenshot Suite (`Alt+A` / Scrolling Capture `Alt+S`)**: Lightweight tray resident mode, Per-Monitor V2 HiDPI capture freeze, smart DWM window & child-control snapping, 7×7 pixel magnifier with `#RRGGBB` color copy (`C`), **6 vector annotation tools** (Rectangle, Arrow, Highlighter, Auto-Increment Step Counter, Mosaic/Blur Redaction, Text), instant multi-sticky floating pins (`T`), and `Alt+S` auto-deduplicated scrolling long screenshots.
+- **Native Multi-Monitor Screenshot Suite (`Alt+A`) & Live-Preview Scrolling Capture (`Alt+S`)**: Lightweight tray resident mode, Per-Monitor V2 HiDPI capture freeze, smart DWM window & child-control snapping, 7×7 pixel magnifier with `#RRGGBB` color copy (`C`), **6 vector annotation tools** (Rectangle, Arrow, Highlighter, Auto-Increment Step Counter, Mosaic/Blur Redaction, Text), and instant multi-sticky floating pins (`T`). **`Alt+S` Scrolling Long Capture** adds a **side-docked live thumbnail preview window** (auto-snapped beside the capture region with live growth, auto-scroll toggle, and one-click Copy/Pin/Save), **`WDA_EXCLUDEFROMCAPTURE` capture-invisible overlays** (zero self-capture pollution), and a **sticky-bar anti-ghosting stitching engine** (strips fixed headers/footers cleanly up to 24,000 px).
 - **Five Daily Power-User Workflows**:
   - **`O` Offline Windows 11 WinRT OCR**: Calls native `Windows.Media.Ocr` locally (0 MB extra models, zero network) with drag-to-select text copy.
   - **`B` Presentation Frame Beautifier**: CleanShot-style rounded corners, soft contact shadow, and 3 curated backdrops (Ice Blue, Soft Gray, Porcelain White).
@@ -88,6 +88,12 @@ Benchmarked on Windows 11 x64 against the `v1.0.0` release build:
     </td>
   </tr>
   <tr>
+    <td colspan="2" align="center">
+      <img src="docs/screenshots/13-scroll-capture-live-preview.png" alt="Alt+S Scrolling Capture Side-Docked Live Preview & Anti-Ghosting Stitcher" width="82%" />
+      <p align="center"><strong><code>Alt+S</code> Scrolling Capture Live Side-Docked Preview</strong> · <code>WDA_EXCLUDEFROMCAPTURE</code> invisibility + sticky-bar anti-ghosting stitcher</p>
+    </td>
+  </tr>
+  <tr>
     <td width="50%">
       <img src="docs/screenshots/08-beautify-frame.png" alt="Presentation Frame Beautifier" />
       <p align="center"><strong>Presentation Frame Beautifier (<code>B</code>)</strong> · 3 clean backdrops</p>
@@ -110,7 +116,7 @@ Benchmarked on Windows 11 x64 against the `v1.0.0` release build:
   <tr>
     <td width="50%" align="center">
       <img src="docs/screenshots/11-installer-ui.png" alt="Native Zero-UAC Installer" />
-      <p align="center"><strong>Native Zero-UAC Installer (5.20 MB)</strong> · Ready for <code>Alt+A</code> capture</p>
+      <p align="center"><strong>Native Zero-UAC Installer (5.22 MB)</strong> · Ready for <code>Alt+A</code> capture</p>
     </td>
     <td width="50%" align="center">
       <img src="docs/screenshots/05-snap-720px.png" alt="720px Responsive Layout" width="320" />
@@ -125,7 +131,7 @@ Download the latest release from [GitHub Releases](https://github.com/XinHammer/
 
 ### Option 1: Native Double-Click Installer (Recommended · Zero UAC)
 
-1. Download and run `DachuiPhotoViewer-Setup-v1.0.0-win64.exe` (5.20 MB).
+1. Download and run `DachuiPhotoViewer-Setup-v1.0.0-win64.exe` (5.22 MB).
 2. Installs per-user into `%LocalAppData%\Programs\DachuiPhotoViewer` with no administrator prompt, registering Start Menu shortcuts, optional tray autostart, Windows 11 Default Apps, and Explorer context menus.
 3. Silent CLI switches:
    ```powershell
@@ -138,7 +144,7 @@ Download the latest release from [GitHub Releases](https://github.com/XinHammer/
 
 ### Option 2: Portable ZIP
 
-1. Extract `DachuiPhotoViewer-Portable-v1.0.0-win64.zip` (1.54 MB) and run `dachui-photo-viewer.exe` directly.
+1. Extract `DachuiPhotoViewer-Portable-v1.0.0-win64.zip` (1.55 MB) and run `dachui-photo-viewer.exe` directly.
 2. Optionally register/unregister HKCU file associations and context menus using the bundled scripts:
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\install.ps1 -OpenSettings
@@ -149,8 +155,8 @@ Download the latest release from [GitHub Releases](https://github.com/XinHammer/
 
 | Asset | Size | SHA256 |
 | --- | --- | --- |
-| `DachuiPhotoViewer-Setup-v1.0.0-win64.exe` | 5.20 MB | `0ce7b0f3b329c18f7561503a9fb1691d5f2c7e4f3880c73b4d666f4719594e3e` |
-| `DachuiPhotoViewer-Portable-v1.0.0-win64.zip` | 1.54 MB | `cef3e83f946cdb3e29cba30e84a66730695ca25455d3aaa9276942251d2a1d8c` |
+| `DachuiPhotoViewer-Setup-v1.0.0-win64.exe` | 5.22 MB | `7bc0923146e444b0b6052a546545ddc69753205dc8fe6745dcd17d11c0edd59a` |
+| `DachuiPhotoViewer-Portable-v1.0.0-win64.zip` | 1.55 MB | `57e1b75cdf07ed307c526c4c94942223ae50892072ba4e7c402b3786f5033205` |
 
 ## Keyboard Shortcuts & Customization
 
@@ -161,7 +167,7 @@ Download the latest release from [GitHub Releases](https://github.com/XinHammer/
 | Default Shortcut | Action |
 | --- | --- |
 | `Alt+A` | Multi-monitor magnetic screenshot & 6-tool annotation (Customizable) |
-| `Alt+S` | Auto-deduplicated scrolling long screenshot (Customizable) |
+| `Alt+S` | Scrolling long screenshot (live side-docked preview, `WDA_EXCLUDEFROMCAPTURE` invisibility & sticky-bar anti-ghosting stitcher; Customizable) |
 
 ### Main Viewer
 

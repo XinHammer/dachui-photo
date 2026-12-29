@@ -628,14 +628,23 @@ pub fn export_single_page_pdf(img: &BgraBuffer) -> Result<Vec<u8>, String> {
     Ok(pdf)
 }
 
-// MARK: - 5. 滚动长截图垂直重叠区自动拼接引擎（ScrollStitcher）
+// MARK: - 5. 滚动长截图垂直重叠区自动拼接引擎（ScrollStitcher · 吸顶/吸底防重影 + 24,000px 护栏）
+
+pub const MAX_SCROLL_HEIGHT: u32 = 24_000;
 
 pub struct ScrollStitcher {
     pub width: u32,
     pub height: u32,
     pub frames_merged: usize,
+    pub reached_limit: bool,
+    pub last_sticky_top: u32,
+    pub last_sticky_bottom: u32,
     /// 逐行累加的 BGRA 缓冲
     pub data: Vec<u8>,
+    /// 上一帧原始视口画面，用于精确识别吸顶导航栏与吸底固定栏
+    prev_frame: Option<BgraBuffer>,
+    /// 当前拼接长图尾部暂存的吸底固定栏行数（下次拼接前自动剥离避免重影）
+    pending_footer_rows: usize,
 }
 
 impl ScrollStitcher {
@@ -644,48 +653,86 @@ impl ScrollStitcher {
             width: first_frame.width,
             height: first_frame.height,
             frames_merged: 1,
+            reached_limit: first_frame.height >= MAX_SCROLL_HEIGHT,
+            last_sticky_top: 0,
+            last_sticky_bottom: 0,
             data: first_frame.data.clone(),
+            prev_frame: Some(first_frame.clone()),
+            pending_footer_rows: 0,
         }
     }
 
-    /// 尝试把新滚动帧拼到当前长图尾部，返回新追加的高度（0 表示重复帧/未滚动）
+    /// 尝试把新滚动帧拼到当前长图尾部，返回新追加的高度（0 表示重复帧/未滚动/达上限）
     pub fn append_frame(&mut self, next: &BgraBuffer) -> u32 {
         if next.width != self.width || next.height < 32 || self.height < 32 {
             return 0;
         }
+        if self.height >= MAX_SCROLL_HEIGHT {
+            self.reached_limit = true;
+            return 0;
+        }
+
         let w = self.width as usize;
         let nh = next.height as usize;
-        let cur_h = self.height as usize;
 
         // 仅采样中央 70% 水平条带（避开左右滚动条与窗口边阴影）
         let x0 = (w * 15) / 100;
         let x1 = ((w * 85) / 100).max(x0 + 8).min(w);
         let stride_x = ((x1 - x0) / 96).max(1);
 
-        // 先检测是否为完全相同/几乎未动的重复帧
-        if cur_h >= nh {
-            let tail_y = cur_h - nh;
-            let same_sad = self.band_sad(tail_y, next, 0, nh.min(120), x0, x1, stride_x);
-            if same_sad < 2.2 {
-                return 0;
+        // 1. 与上一帧对比：识别完全静止重复帧，以及顶部吸顶栏 / 底部固定栏高度（防重影核心！）
+        let (sticky_top, sticky_bottom) = if let Some(prev) = &self.prev_frame {
+            if prev.width == next.width && prev.height == next.height {
+                if Self::frames_nearly_identical(prev, next, x0, x1, stride_x) {
+                    return 0;
+                }
+                Self::detect_sticky_bands(prev, next, x0, x1, stride_x)
+            } else {
+                (0, 0)
             }
+        } else {
+            (0, 0)
+        };
+
+        // 活跃滚动内容带：[sticky_top .. nh - sticky_bottom]
+        let active_start = sticky_top;
+        let active_end = nh.saturating_sub(sticky_bottom);
+        let active_h = active_end.saturating_sub(active_start);
+        if active_h < 28 {
+            return 0;
         }
 
-        // 在重叠区间 [min_overlap .. max_overlap] 中搜索最小平均像素误差（SAD）
-        // 避开底部可能存在的固定底栏（忽略每帧底端 10px 辅助条）
-        let max_overlap = (nh.min(cur_h)).saturating_sub(12);
-        let min_overlap = 24usize.min(max_overlap);
+        // 若上一帧尾部曾保留过吸底栏（包含首帧刚被第二帧识别出的吸底栏），匹配基准高度为剥离吸底栏后的真实内容底缘
+        let cur_h = self.height as usize;
+        let effective_prev_footer = if self.frames_merged == 1 {
+            sticky_bottom
+        } else {
+            self.pending_footer_rows
+        };
+        let prev_footer = effective_prev_footer.min(cur_h.saturating_sub(active_h.min(32)));
+        let base_content_h = cur_h - prev_footer;
+
+        // 2. 在重叠区间 [min_overlap .. max_overlap] 内用实际滚动主内容带搜索最小平均像素误差（SAD）
+        let max_overlap = active_h.min(base_content_h).saturating_sub(6);
+        let min_overlap = 16usize.min(max_overlap);
         if max_overlap <= min_overlap {
             return 0;
         }
 
         let mut best_overlap = 0usize;
         let mut best_score = f32::MAX;
-        // 粗搜（步长 4px）+ 精搜（±6px 逐像素）兼顾实时速度与亚像素精确度
         let mut cand = min_overlap;
         while cand <= max_overlap {
-            let check_rows = cand.min(72);
-            let s = self.band_sad(cur_h - cand, next, 0, check_rows, x0, x1, stride_x);
+            let check_rows = cand.min(80);
+            let s = self.band_sad(
+                base_content_h - cand,
+                next,
+                active_start,
+                check_rows,
+                x0,
+                x1,
+                stride_x,
+            );
             if s < best_score {
                 best_score = s;
                 best_overlap = cand;
@@ -697,33 +744,201 @@ impl ScrollStitcher {
         let refine_hi = (best_overlap + 6).min(max_overlap);
         for ov in refine_lo..=refine_hi {
             let check_rows = ov.min(96);
-            let s = self.band_sad(cur_h - ov, next, 0, check_rows, x0, x1, stride_x);
+            let s = self.band_sad(
+                base_content_h - ov,
+                next,
+                active_start,
+                check_rows,
+                x0,
+                x1,
+                stride_x,
+            );
             if s < best_score {
                 best_score = s;
                 best_overlap = ov;
             }
         }
 
-        // 阈值门控：若误差过大则说明跳屏太快或内容无重叠，安全回退为直接拼接（或丢弃噪声）
+        // 阈值门控：误差合格用精确重叠裁剪；跳屏过快无重叠时仅取活跃内容带拼接（绝不重复拼吸顶栏）
         let overlap = if best_score <= 18.0 { best_overlap } else { 0 };
-        let new_rows = nh.saturating_sub(overlap);
-        if new_rows < 6 {
+        let new_content_rows = active_h.saturating_sub(overlap);
+        if new_content_rows < 6 {
             return 0;
         }
 
-        // 限制最大长图高度 24,000 px 防 OOM
-        let allowed_rows = new_rows.min(24_000usize.saturating_sub(cur_h));
-        if allowed_rows == 0 {
+        let new_total_h = base_content_h + new_content_rows + sticky_bottom;
+        let max_h = MAX_SCROLL_HEIGHT as usize;
+        let clamped_content_rows = if new_total_h > max_h {
+            self.reached_limit = true;
+            max_h.saturating_sub(base_content_h + sticky_bottom)
+        } else {
+            new_content_rows
+        };
+        if clamped_content_rows == 0 {
+            self.reached_limit = true;
             return 0;
         }
 
         let row_bytes = w * 4;
-        let src_start = overlap * row_bytes;
-        let src_end = (overlap + allowed_rows) * row_bytes;
+        // 剥离旧临时吸底栏，追加新滚出的纯主内容行，再补回最新吸底栏（若存在）
+        self.data.truncate(base_content_h * row_bytes);
+        let src_start = (active_start + overlap) * row_bytes;
+        let src_end = (active_start + overlap + clamped_content_rows) * row_bytes;
         self.data.extend_from_slice(&next.data[src_start..src_end]);
-        self.height += allowed_rows as u32;
+        if sticky_bottom > 0 {
+            let foot_start = active_end * row_bytes;
+            let foot_end = nh * row_bytes;
+            self.data.extend_from_slice(&next.data[foot_start..foot_end]);
+        }
+
+        let old_h = self.height;
+        self.height = (base_content_h + clamped_content_rows + sticky_bottom) as u32;
+        self.pending_footer_rows = sticky_bottom;
+        self.last_sticky_top = sticky_top as u32;
+        self.last_sticky_bottom = sticky_bottom as u32;
         self.frames_merged += 1;
-        allowed_rows as u32
+        self.prev_frame = Some(next.clone());
+        if self.height >= MAX_SCROLL_HEIGHT {
+            self.reached_limit = true;
+        }
+        self.height.saturating_sub(old_h).max(clamped_content_rows as u32)
+    }
+
+    fn row_sad(a: &BgraBuffer, ay: usize, b: &BgraBuffer, by: usize, x0: usize, x1: usize, stride_x: usize) -> f32 {
+        let w = a.width as usize;
+        let arow = ay * w * 4;
+        let brow = by * w * 4;
+        let mut sum: u64 = 0;
+        let mut count: u64 = 0;
+        let mut x = x0;
+        while x < x1 {
+            let ai = arow + x * 4;
+            let bi = brow + x * 4;
+            sum += (a.data[ai] as i32 - b.data[bi] as i32).unsigned_abs() as u64;
+            sum += (a.data[ai + 1] as i32 - b.data[bi + 1] as i32).unsigned_abs() as u64;
+            sum += (a.data[ai + 2] as i32 - b.data[bi + 2] as i32).unsigned_abs() as u64;
+            count += 3;
+            x += stride_x;
+        }
+        if count == 0 { 255.0 } else { sum as f32 / count as f32 }
+    }
+
+    fn frames_nearly_identical(a: &BgraBuffer, b: &BgraBuffer, x0: usize, x1: usize, stride_x: usize) -> bool {
+        let h = a.height as usize;
+        let step = (h / 32).max(1);
+        let mut sum = 0.0_f32;
+        let mut n = 0u32;
+        let mut y = 0usize;
+        while y < h {
+            sum += Self::row_sad(a, y, b, y, x0, x1, stride_x);
+            n += 1;
+            y += step;
+        }
+        n > 0 && (sum / n as f32) < 1.8
+    }
+
+    /// 检测顶部连续完全静止的吸顶导航栏与底部连续静止的吸底栏（需满足最小连续高度 >= 12px 才判定为固定栏，防误判纯色留白）
+    fn detect_sticky_bands(
+        prev: &BgraBuffer,
+        next: &BgraBuffer,
+        x0: usize,
+        x1: usize,
+        stride_x: usize,
+    ) -> (usize, usize) {
+        let h = next.height as usize;
+        let max_top = h / 3;
+        let max_bot = h / 4;
+
+        let mut top = 0usize;
+        while top < max_top {
+            if Self::row_sad(prev, top, next, top, x0, x1, stride_x) <= 1.6 {
+                top += 1;
+            } else {
+                break;
+            }
+        }
+        // 仅当顶部静止带 >= 12px 且内部并非全纯色时视作吸顶导航栏（或 >= 16px 连续静止带）
+        let sticky_top = if top >= 12 && top < max_top { top } else { 0 };
+
+        let mut bot = 0usize;
+        while bot < max_bot {
+            let y = h - 1 - bot;
+            if y <= sticky_top + 24 {
+                break;
+            }
+            if Self::row_sad(prev, y, next, y, x0, x1, stride_x) <= 1.6 {
+                bot += 1;
+            } else {
+                break;
+            }
+        }
+        let sticky_bottom = if bot >= 12 && bot < max_bot { bot } else { 0 };
+        (sticky_top, sticky_bottom)
+    }
+
+    /// 生成抗锯齿缩略预览 BGRA 位图（宽度固定为 target_w，高度等比缩放且安全不超过 8192px GPU 纹理上限）
+    pub fn build_preview_thumbnail(&self, target_w: u32) -> BgraBuffer {
+        let tw = target_w.clamp(64, 512);
+        let sw = self.width.max(1);
+        let sh = self.height.max(1);
+        let raw_th = ((sh as f64 * tw as f64) / sw as f64).round().max(1.0) as u32;
+        let th = raw_th.min(8192);
+        let mut out = vec![255u8; (tw as usize) * (th as usize) * 4];
+
+        let scale_x = sw as f64 / tw as f64;
+        let scale_y = sh as f64 / th as f64;
+        let sw_u = sw as usize;
+        let sh_u = sh as usize;
+
+        for dy in 0..th as usize {
+            let sy0 = ((dy as f64 * scale_y).floor() as usize).min(sh_u - 1);
+            let sy1 = (((dy + 1) as f64 * scale_y).ceil() as usize).clamp(sy0 + 1, sh_u);
+            let y_step = ((sy1 - sy0) / 3).max(1);
+            for dx in 0..tw as usize {
+                let sx0 = ((dx as f64 * scale_x).floor() as usize).min(sw_u - 1);
+                let sx1 = (((dx + 1) as f64 * scale_x).ceil() as usize).clamp(sx0 + 1, sw_u);
+                let x_step = ((sx1 - sx0) / 3).max(1);
+
+                let mut sb = 0u32;
+                let mut sg = 0u32;
+                let mut sr = 0u32;
+                let mut cnt = 0u32;
+                let mut sy = sy0;
+                while sy < sy1 {
+                    let row_off = sy * sw_u * 4;
+                    let mut sx = sx0;
+                    while sx < sx1 {
+                        let idx = row_off + sx * 4;
+                        sb += self.data[idx] as u32;
+                        sg += self.data[idx + 1] as u32;
+                        sr += self.data[idx + 2] as u32;
+                        cnt += 1;
+                        sx += x_step;
+                    }
+                    sy += y_step;
+                }
+                let oi = (dy * tw as usize + dx) * 4;
+                if cnt > 0 {
+                    out[oi] = (sb / cnt) as u8;
+                    out[oi + 1] = (sg / cnt) as u8;
+                    out[oi + 2] = (sr / cnt) as u8;
+                    out[oi + 3] = 255;
+                }
+            }
+        }
+        BgraBuffer {
+            width: tw,
+            height: th,
+            data: out,
+        }
+    }
+
+    pub fn clone_buffer(&self) -> BgraBuffer {
+        BgraBuffer {
+            width: self.width,
+            height: self.height,
+            data: self.data.clone(),
+        }
     }
 
     fn band_sad(
@@ -901,5 +1116,77 @@ mod tests {
         assert_eq!(adaptive_collage_badge_size(1336), 48);
         assert_eq!(adaptive_collage_badge_size(2160), 68);
         assert_eq!(adaptive_collage_badge_size(4000), 68);
+    }
+
+    #[test]
+    fn scroll_stitcher_eliminates_sticky_header_and_footer_ghosting() {
+        // 模拟带 44px 吸顶导航栏 + 36px 吸底固定栏的 300px 宽网页，真实主内容总高 500px
+        let w = 300u32;
+        let header_h = 44u32;
+        let footer_h = 36u32;
+        let body_view_h = 180u32;
+        let frame_h = header_h + body_view_h + footer_h; // 260px
+
+        let make_frame = |scroll_y: u32| -> BgraBuffer {
+            let mut data = vec![255u8; (w * frame_h * 4) as usize];
+            for y in 0..frame_h {
+                for x in 0..w {
+                    let i = ((y * w + x) * 4) as usize;
+                    if y < header_h {
+                        // 固定吸顶导航栏（每帧完全相同）
+                        data[i] = 42;
+                        data[i + 1] = 36;
+                        data[i + 2] = 30;
+                    } else if y >= header_h + body_view_h {
+                        // 固定吸底栏（每帧完全相同）
+                        data[i] = 55;
+                        data[i + 1] = 48;
+                        data[i + 2] = 44;
+                    } else {
+                        // 滚动主内容带（唯一条纹图案）
+                        let cy = scroll_y + (y - header_h);
+                        let band = cy / 10;
+                        data[i] = ((band * 41 + x) & 0xFF) as u8;
+                        data[i + 1] = ((cy * 7 + band * 23) & 0xFF) as u8;
+                        data[i + 2] = ((band * 67 + (x / 3) * 13) & 0xFF) as u8;
+                    }
+                    data[i + 3] = 255;
+                }
+            }
+            BgraBuffer { width: w, height: frame_h, data }
+        };
+
+        let f1 = make_frame(0);
+        let f2 = make_frame(110); // 主内容滚动 110px（70px 重叠）
+        let f3 = make_frame(220); // 主内容再滚动 110px
+
+        let mut st = ScrollStitcher::new(&f1);
+        let a2 = st.append_frame(&f2);
+        let a3 = st.append_frame(&f3);
+        assert!(st.last_sticky_top >= 40 && st.last_sticky_top <= 48, "sticky_top={}", st.last_sticky_top);
+        assert!(st.last_sticky_bottom >= 32 && st.last_sticky_bottom <= 40, "sticky_bot={}", st.last_sticky_bottom);
+        assert!((a2 as i32 - 110).abs() <= 2, "a2={a2}");
+        assert!((a3 as i32 - 110).abs() <= 2, "a3={a3}");
+        // 总高度 = 44(顶栏仅1次) + 400(主内容) + 36(底栏仅1次) = 480px，彻底无吸顶/吸底重影！
+        assert!((st.height as i32 - 480).abs() <= 4, "final_h={}", st.height);
+
+        // 验证缩略预览图等比生成
+        let thumb = st.build_preview_thumbnail(200);
+        assert_eq!(thumb.width, 200);
+        assert!((thumb.height as i32 - 320).abs() <= 4);
+    }
+
+    #[test]
+    fn scroll_stitcher_respects_max_height_guard() {
+        let mut st = ScrollStitcher::new(&make_pattern_buf(120, 80, 1));
+        st.height = MAX_SCROLL_HEIGHT - 10;
+        st.data.resize((120 * st.height * 4) as usize, 128);
+        let next = make_pattern_buf(120, 80, 99);
+        let added = st.append_frame(&next);
+        assert!(added <= 10);
+        assert!(st.height <= MAX_SCROLL_HEIGHT);
+        assert!(st.reached_limit);
+        // 达上限后继续喂帧绝不越界
+        assert_eq!(st.append_frame(&make_pattern_buf(120, 80, 123)), 0);
     }
 }

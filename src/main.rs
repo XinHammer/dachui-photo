@@ -20,14 +20,14 @@ mod win_ops;
 use annotate::{AnnotShape, AnnotTool, RedactKind};
 use capture::{
     CaptureDemoPreset, WM_APP_CAPTURE_TOAST, WM_APP_OPEN_IMAGE_BUF, launch_capture_overlay,
-    save_temp_png, spawn_sticky_window,
+    launch_scroll_capture_demo, save_temp_png, spawn_sticky_window,
 };
 use config::{BeautifyPreset, HotkeyAction, KeyBinding, apply_autostart_registry};
 use engine::{CacheEntry, ImageEngine, is_supported_image_path, scan_directory_sync};
 use exif::format_bytes;
 use imaging_ops::{
-    BgraBuffer, CollageDirection, beautify_frame, build_collage, compress_under_target_bytes,
-    export_single_page_pdf,
+    BgraBuffer, CollageDirection, ScrollStitcher, beautify_frame, build_collage,
+    compress_under_target_bytes, export_single_page_pdf,
 };
 use ocr::{OcrResult, recognize_bgra_offline};
 use parking_lot::Mutex;
@@ -121,6 +121,7 @@ struct CliOptions {
     open_settings: bool,
     demo_capture: bool,
     demo_sticky: bool,
+    demo_scroll_preview: bool,
     demo_beautify: bool,
     demo_ocr: bool,
     demo_collage: bool,
@@ -182,6 +183,10 @@ fn parse_cli() -> CliOptions {
             }
             "--demo-sticky" => {
                 opts.demo_sticky = true;
+                opts.isolated = true;
+            }
+            "--demo-scroll-preview" => {
+                opts.demo_scroll_preview = true;
                 opts.isolated = true;
             }
             "--demo-beautify" => {
@@ -2588,6 +2593,58 @@ fn main() {
                 while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                }
+            }
+        }
+        return;
+    }
+
+    // 独立演示 QQ/PixPin 级双窗口滚动长截图（真实多帧拼接 + 蓝框选区 + 右侧实时生长长图预览窗）
+    if opts.demo_scroll_preview {
+        if let Some(p) = opts.target.as_deref() {
+            if let CacheEntry::Ready(img) = engine::decode_image_file(p) {
+                let full = BgraBuffer {
+                    width: img.width,
+                    height: img.height,
+                    data: (*img.bgra_straight).clone(),
+                };
+                // 将传入长图按 5 帧真实滚动步进（带顶部 52px 吸顶导航栏模拟）喂给 ScrollStitcher 实时拼接
+                let view_h = 620u32.min(full.height);
+                let header_h = 52u32.min(view_h / 6);
+                let body_h = view_h - header_h;
+                let max_scroll = full.height.saturating_sub(view_h);
+                let row_bytes = (full.width as usize) * 4;
+                let slice_frame = |scroll_y: u32| -> BgraBuffer {
+                    let mut data = Vec::with_capacity((view_h as usize) * row_bytes);
+                    // 顶部吸顶栏（每帧保持固定，验证防重影拼接！）
+                    data.extend_from_slice(&full.data[0..(header_h as usize) * row_bytes]);
+                    // 滚动主内容视口
+                    let start_row = (header_h + scroll_y).min(full.height.saturating_sub(body_h));
+                    let s0 = (start_row as usize) * row_bytes;
+                    let s1 = ((start_row + body_h) as usize) * row_bytes;
+                    data.extend_from_slice(&full.data[s0..s1]);
+                    BgraBuffer { width: full.width, height: view_h, data }
+                };
+
+                let mut stitcher = ScrollStitcher::new(&slice_frame(0));
+                for step in 1..=5u32 {
+                    let sy = ((max_scroll as f64 * step as f64) / 5.0).round() as u32;
+                    let _ = stitcher.append_frame(&slice_frame(sy));
+                }
+
+                let cap_x = 140;
+                let cap_y = 92;
+                let cap_w = opts.width.unwrap_or(820);
+                let cap_h = opts.height.unwrap_or(620);
+                let theme = opts.theme.unwrap_or(ThemeMode::Dark);
+                if launch_scroll_capture_demo(cap_x, cap_y, cap_w, cap_h, theme, stitcher).is_some() {
+                    let mut msg = MSG::default();
+                    unsafe {
+                        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                    }
                 }
             }
         }

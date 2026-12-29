@@ -9,7 +9,7 @@
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4?style=flat-square" alt="Platform Windows x64" />
     <img src="https://img.shields.io/badge/Rust-1.85%2B%20(Edition%202024)-DEA584?style=flat-square" alt="Rust 1.85+" />
     <img src="https://img.shields.io/badge/cold%20start-29.1%20ms-2EA043?style=flat-square" alt="Cold Start 29.1 ms" />
-    <img src="https://img.shields.io/badge/portable-1.54%20MB-6E7681?style=flat-square" alt="Portable 1.54 MB" />
+    <img src="https://img.shields.io/badge/portable-1.55%20MB-6E7681?style=flat-square" alt="Portable 1.55 MB" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT License" /></a>
   </p>
 
@@ -22,7 +22,7 @@
 
 ## 为什么做「大锤看图」？
 
-Windows 生态里并不缺看图、截屏或 OCR 工具，但往往要么被 Electron / 广告弹窗拖慢启动，要么要同时装三四个托盘常驻软件。**大锤看图** 用纯 Rust 原生直调 Win32 / Direct2D / DirectWrite / WinRT，把「极速看图 + 擂台挑图 + 磁吸截图标注 + 离线 OCR + 高颜值汇报套壳 + 全快捷键自定义」收敛进一个 **~3.25 MB 单文件可执行程序（便携包仅 1.54 MB）**，100% 本地离线运行，零账号、零弹窗、零遥测。
+Windows 生态里并不缺看图、截屏或 OCR 工具，但往往要么被 Electron / 广告弹窗拖慢启动，要么要同时装三四个托盘常驻软件。**大锤看图** 用纯 Rust 原生直调 Win32 / Direct2D / DirectWrite / WinRT，把「极速看图 + 擂台挑图 + 磁吸截图标注 + 贴边预览滚动长截图 + 离线 OCR + 高颜值汇报套壳 + 全快捷键自定义」收敛进一个 **~3.27 MB 单文件可执行程序（便携包仅 1.55 MB）**，100% 本地离线运行，零账号、零弹窗、零遥测。
 
 ## 硬核实测性能
 
@@ -34,7 +34,7 @@ Windows 生态里并不缺看图、截屏或 OCR 工具，但往往要么被 Ele
 | **50 次高速连切** | **4.48 ms / 张** | 后台异步邻图预解码 + LRU 缓存，切图零白屏 |
 | **万张目录首图开图** | **33.1 ms** | 10,000 张图片目录异步增量枚举，首图即刻呈现 |
 | **`/S` 静默安装** | **174.5 ms** | 纯原生自解压安装器，零 UAC 弹窗、秒级完成注册 |
-| **便携版体积** | **1.54 MB** | `Portable.zip` 仅 1.54 MB（独立主程序 ~3.25 MB / 安装器 5.20 MB） |
+| **便携版体积** | **1.55 MB** | `Portable.zip` 仅 1.55 MB（独立主程序 ~3.27 MB / 安装器 5.22 MB） |
 | **运行时依赖与联网** | **0 Electron / 0 WebView / 0 遥测** | 纯原生 Win32 + Direct2D + WinRT，零外部运行库、零网络外发 |
 
 ## 核心特性
@@ -43,7 +43,7 @@ Windows 生态里并不缺看图、截屏或 OCR 工具，但往往要么被 Ele
 - **擂台双图同步对比（`C`）**：锁定当前图守擂，与候选图左右 **100% 同步缩放与平移**；按 `1` 留左淘汰右、按 `2` 留右淘汰左并自动补位，摄影/设计挑图效率拉满。
 - **无确认弹窗 + 栈式 `Ctrl+Z` 撤销**：`X` / `Delete` 乐观移入待清理队列、`F` 收藏、`R` / `Shift+R` 顺逆时针旋转，全程零弹窗打断，随时多步 `Ctrl+Z` 撤回；按 `Ctrl+Shift+Delete` 一次性安全送入 Windows 回收站。
 - **随处可进的极简设置面板与 12 项快捷键直录（`Ctrl+,`）**：支持从顶栏齿轮图标、`Ctrl+,`、`Ctrl+K` 命令面板及系统托盘菜单随时进入设置，提供「快捷键 / 常规」双页签；**2 项全局热键 + 10 项看图与工作流热键共 12 项快捷键**全部支持点击键帽**按键直录自定义**（`Esc` 取消录制、`Backspace` 清空绑定），内置冲突保护、一键恢复默认，改键即时生效并实时同步至命令面板、右键菜单与托盘提示；常规页签一站式管理开机静默托盘自启、深浅主题、滚轮缩放/切图、汇报套壳默认背景及 Windows 默认应用设置直达。
-- **自带多屏磁吸截屏体系（默认 `Alt+A` / 滚动长截图 `Alt+S`）**：轻托盘常驻、多屏 Per-Monitor V2 HiDPI 冻结、窗口与子控件智能磁吸、7×7 放大镜实时取色（`C` 键复制 `#RRGGBB`）、**6 件套矢量标注**（矩形 / 箭头 / 荧光笔 / 递增序号 / 马赛克与模糊 / 文字）、一秒「截即贴图」（`T` 键支持同时置顶多张浮窗）与 `Alt+S` 滚动长截图自动去重拼接。
+- **自带多屏磁吸截屏体系（默认 `Alt+A`）与实时预览滚动长截图（`Alt+S`）**：轻托盘常驻、多屏 Per-Monitor V2 HiDPI 冻结、窗口与子控件智能磁吸、7×7 放大镜实时取色（`C` 键复制 `#RRGGBB`）、**6 件套矢量标注**（矩形 / 箭头 / 荧光笔 / 递增序号 / 马赛克与模糊 / 文字）、一秒「截即贴图」（`T` 键支持同时置顶多张浮窗）；**`Alt+S` 滚动长截图**配备**贴边实时缩略图预览窗**（智能吸附选区右侧/左镜，边滚边长、随时暂停或一键完成并复制/贴图/另存）、基于 **`WDA_EXCLUDEFROMCAPTURE`** 的抓屏隐身机制（引导框与预览窗零自拍污染）以及**吸顶固定栏防重影拼接引擎**（自动剔除顶部吸顶导航栏与固定底栏重叠重影，支持最高 24,000 px 长图）。
 - **五大高频工作流神技**：
   - **`O` 离线 Win11 原生 OCR**：直调系统 WinRT `Windows.Media.Ocr`，0 MB 额外模型、零联网，中英文框选即复制。
   - **`B` 高颜值汇报套壳**：CleanShot 风格圆角 + 柔和接触影 + 3 套大锤纯净留白背景（冰晶浅蓝 / 极简柔灰 / 纯瓷白），按 `B` 循环切换、回车直拷。
@@ -88,6 +88,12 @@ Windows 生态里并不缺看图、截屏或 OCR 工具，但往往要么被 Ele
     </td>
   </tr>
   <tr>
+    <td colspan="2" align="center">
+      <img src="docs/screenshots/13-scroll-capture-live-preview.png" alt="Alt+S 滚动长截图贴边实时预览窗与防重影拼接" width="82%" />
+      <p align="center"><strong><code>Alt+S</code> 滚动长截图贴边实时预览窗</strong> · <code>WDA_EXCLUDEFROMCAPTURE</code> 抓屏隐身 + 吸顶固定栏防重影拼接引擎</p>
+    </td>
+  </tr>
+  <tr>
     <td width="50%">
       <img src="docs/screenshots/08-beautify-frame.png" alt="高颜值汇报套壳" />
       <p align="center"><strong>高颜值汇报套壳（<code>B</code>）</strong> · 3 套纯净留白背景</p>
@@ -110,7 +116,7 @@ Windows 生态里并不缺看图、截屏或 OCR 工具，但往往要么被 Ele
   <tr>
     <td width="50%" align="center">
       <img src="docs/screenshots/11-installer-ui.png" alt="纯原生零 UAC 安装向导" />
-      <p align="center"><strong>纯原生双击安装器（5.20 MB）</strong> · 零 UAC / 随时 <code>Alt+A</code> 截屏</p>
+      <p align="center"><strong>纯原生双击安装器（5.22 MB）</strong> · 零 UAC / 随时 <code>Alt+A</code> 截屏</p>
     </td>
     <td width="50%" align="center">
       <img src="docs/screenshots/05-snap-720px.png" alt="720px 半屏自适应布局" width="320" />
@@ -125,7 +131,7 @@ Windows 生态里并不缺看图、截屏或 OCR 工具，但往往要么被 Ele
 
 ### 方式一：纯原生双击安装器（推荐 · 零 UAC）
 
-1. 下载 `DachuiPhotoViewer-Setup-v1.0.0-win64.exe`（5.20 MB）并双击运行。
+1. 下载 `DachuiPhotoViewer-Setup-v1.0.0-win64.exe`（5.22 MB）并双击运行。
 2. 默认安装至 `%LocalAppData%\Programs\DachuiPhotoViewer`（无需管理员权限），自动创建开始菜单快捷方式、可选开机静默常驻托盘与桌面快捷方式，并注册 Windows 11 默认应用与右键菜单。
 3. 支持自动化静默命令行：
    ```powershell
@@ -138,7 +144,7 @@ Windows 生态里并不缺看图、截屏或 OCR 工具，但往往要么被 Ele
 
 ### 方式二：绿色免安装便携版
 
-1. 下载 `DachuiPhotoViewer-Portable-v1.0.0-win64.zip`（1.54 MB）解压即用，双击 `dachui-photo-viewer.exe` 直接看图。
+1. 下载 `DachuiPhotoViewer-Portable-v1.0.0-win64.zip`（1.55 MB）解压即用，双击 `dachui-photo-viewer.exe` 直接看图。
 2. 如需将便携版注册为系统默认看图软件与右键菜单，可运行压缩包内附带的脚本：
    ```powershell
    # 注册当前用户默认应用与右键菜单（纯 HKCU，零 UAC）
@@ -157,8 +163,8 @@ Get-FileHash .\DachuiPhotoViewer-Portable-v1.0.0-win64.zip -Algorithm SHA256
 
 | 发行文件 | 体积 | SHA256 |
 | --- | --- | --- |
-| `DachuiPhotoViewer-Setup-v1.0.0-win64.exe` | 5.20 MB | `0ce7b0f3b329c18f7561503a9fb1691d5f2c7e4f3880c73b4d666f4719594e3e` |
-| `DachuiPhotoViewer-Portable-v1.0.0-win64.zip` | 1.54 MB | `cef3e83f946cdb3e29cba30e84a66730695ca25455d3aaa9276942251d2a1d8c` |
+| `DachuiPhotoViewer-Setup-v1.0.0-win64.exe` | 5.22 MB | `7bc0923146e444b0b6052a546545ddc69753205dc8fe6745dcd17d11c0edd59a` |
+| `DachuiPhotoViewer-Portable-v1.0.0-win64.zip` | 1.55 MB | `57e1b75cdf07ed307c526c4c94942223ae50892072ba4e7c402b3786f5033205` |
 
 ## 快捷键一览与自定义
 
@@ -169,7 +175,7 @@ Get-FileHash .\DachuiPhotoViewer-Portable-v1.0.0-win64.zip -Algorithm SHA256
 | 默认快捷键 | 功能 |
 | --- | --- |
 | `Alt+A` | 区域截图与 6 件套矢量标注（可自定义） |
-| `Alt+S` | 滚动长截图自动去重拼接（可自定义） |
+| `Alt+S` | 滚动长截图（贴边实时缩略图预览窗 + `WDA_EXCLUDEFROMCAPTURE` 抓屏隐身 + 吸顶防重影拼接，可自定义） |
 
 ### 主窗口看图与工作流
 
