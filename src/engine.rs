@@ -528,6 +528,11 @@ impl ImageEngine {
         self.cache.lock().get(path)
     }
 
+    /// 隐藏到后台托盘时释放高清位图缓存，将常驻内存稳压在 ~15 MB
+    pub fn clear_cache(&self) {
+        self.cache.lock().clear();
+    }
+
     /// 直接把内存中的 BGRA 图像注入缓存（用于 Ctrl+V 剪贴板粘贴、截图回传、拼图与套壳预览，零落盘）
     pub fn insert_memory_image(
         &self,

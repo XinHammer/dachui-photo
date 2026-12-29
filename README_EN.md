@@ -22,7 +22,7 @@
 
 ## Why Dachui Photo?
 
-Most Windows photo viewers and screenshot suites either bundle a heavy Electron/WebView runtime or force you to juggle three separate tray utilities. **Dachui Photo** calls Win32, Direct2D, DirectWrite, and WinRT directly from pure Rust—combining instant image viewing, dual-image arena culling, multi-monitor magnetic screenshot annotation, live-preview scrolling capture, offline WinRT OCR, CleanShot-style presentation framing, and full live-recorded hotkey customization into a single **~3.27 MB native executable (1.55 MB portable ZIP)** with zero network access and zero telemetry.
+Most Windows photo viewers and screenshot suites either bundle a heavy Electron/WebView runtime or force you to juggle three separate tray utilities. **Dachui Photo** calls Win32, Direct2D, DirectWrite, and WinRT directly from pure Rust—combining instant image viewing, dual-image arena culling, multi-monitor magnetic screenshot annotation, live-preview scrolling capture, offline WinRT OCR, CleanShot-style presentation framing, and full live-recorded hotkey customization into a single **~3.28 MB native executable (1.55 MB portable ZIP)** that defaults to closing into a ~15 MB resident system tray with zero network access and zero telemetry.
 
 ## Measured Performance (`v1.0.0`)
 
@@ -34,7 +34,7 @@ Benchmarked on Windows 11 x64 against the `v1.0.0` release build:
 | **50x Rapid Image Switching** | **4.48 ms / image** | Async background prefetch decoding + LRU cache, zero flicker |
 | **10,000-Image Folder First Paint** | **33.1 ms** | Async incremental directory enumeration without blocking UI |
 | **Silent Install (`/S`)** | **174.5 ms** | Native zero-UAC self-extracting installer with full HKCU registration |
-| **Portable Package Size** | **1.55 MB** | `Portable.zip` is 1.55 MB (~3.27 MB standalone EXE / 5.22 MB Setup EXE) |
+| **Portable Package Size** | **1.55 MB** | `Portable.zip` is 1.55 MB (~3.28 MB standalone EXE / 5.23 MB Setup EXE) |
 | **Runtime & Network Footprint** | **0 Electron / 0 WebView / 0 Telemetry** | Pure native Win32 + Direct2D + WinRT; 100% offline |
 
 ## Key Features
@@ -42,7 +42,8 @@ Benchmarked on Windows 11 x64 against the `v1.0.0` release build:
 - **Borderless Canvas & Dual Themes**: Instant switch (`T`) between soft charcoal dark (`#111111`) and ice-blue light modes; floating capsule controls fade out after 1 second of cursor idle; clean 720px split-screen responsive layout.
 - **Arena Dual-Image Sync Compare (`C`)**: Lock a defender image on the left and compare candidates on the right with **100% synchronized zoom & pan**. Press `1` to keep left or `2` to keep right and auto-advance.
 - **Zero-Dialog Culling + Multi-Step `Ctrl+Z` Undo**: Optimistically mark images for cleanup (`X` / `Delete`), favorite (`F`), or rotate (`R` / `Shift+R`) with zero confirmation popups and full stacked `Ctrl+Z` undo. Commit to the Windows Recycle Bin in one shot with `Ctrl+Shift+Delete`.
-- **Universal Settings Panel & 12 Live-Recorded Custom Hotkeys (`Ctrl+,`)**: Reach Settings from anywhere—via `Ctrl+,`, the top-bar gear icon, the `Ctrl+K` Command Palette, or the system tray menu. Click any keycap to live-record any single key or `Ctrl/Alt/Shift` shortcut across **12 customizable bindings** (2 global + 10 viewer/workflow actions), with conflict protection, `Esc` cancel / `Backspace` unbind, one-click reset to defaults, and instant sync across the Command Palette, context menu, and tray tooltip. The General tab also configures silent tray autostart, theme, wheel zoom/navigate mode, default beautifier backdrop, and one-click Windows Default Apps registration.
+- **Universal Settings Panel, 12 Live-Recorded Hotkeys & Real-Time Status Badges (`Ctrl+,`)**: Reach Settings from anywhere—via `Ctrl+,`, the top-bar gear icon, the `Ctrl+K` Command Palette, or the system tray menu. Click any keycap to live-record any single key or `Ctrl/Alt/Shift` shortcut across **12 customizable bindings** (2 global + 10 viewer/workflow actions), with conflict protection, `Esc` cancel / `Backspace` unbind, one-click reset to defaults, live **Active / Smart Takeover / Inactive** status badges beside global hotkeys, and instant sync across the Command Palette, context menu, and tray tooltip. The General tab provides a **Close to System Tray** toggle, silent tray autostart, theme, wheel zoom/navigate mode, default beautifier backdrop, Windows Default Apps registration, and a **live background tray status card** (with one-click Minimize to Tray & Quit Background actions).
+- **Default Close-to-Tray Persistence & Dual-Layer Global Hotkey Takeover**: Closing the main window defaults to minimizing quietly into the Windows system tray while releasing high-resolution bitmap & GPU texture caches (~**15 MB** background RAM), with **`TaskbarCreated` auto-recovery** so the tray icon restores automatically if Windows Explorer restarts. Global screenshot hotkeys use a **dual-layer `RegisterHotKey` + lightweight `WH_KEYBOARD_LL` fallback architecture**—automatically taking over `Alt+A` / `Alt+S` even when another app (such as WeChat or QQ) already occupies the shortcut.
 - **Native Multi-Monitor Screenshot Suite (`Alt+A`) & Live-Preview Scrolling Capture (`Alt+S`)**: Lightweight tray resident mode, Per-Monitor V2 HiDPI capture freeze, smart DWM window & child-control snapping, 7×7 pixel magnifier with `#RRGGBB` color copy (`C`), **6 vector annotation tools** (Rectangle, Arrow, Highlighter, Auto-Increment Step Counter, Mosaic/Blur Redaction, Text), and instant multi-sticky floating pins (`T`). **`Alt+S` Scrolling Long Capture** adds a **side-docked live thumbnail preview window** (auto-snapped beside the capture region with live growth, auto-scroll toggle, and one-click Copy/Pin/Save), **`WDA_EXCLUDEFROMCAPTURE` capture-invisible overlays** (zero self-capture pollution), and a **sticky-bar anti-ghosting stitching engine** (strips fixed headers/footers cleanly up to 24,000 px).
 - **Five Daily Power-User Workflows**:
   - **`O` Offline Windows 11 WinRT OCR**: Calls native `Windows.Media.Ocr` locally (0 MB extra models, zero network) with drag-to-select text copy.
@@ -69,12 +70,12 @@ Benchmarked on Windows 11 x64 against the `v1.0.0` release build:
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/12-settings-hotkeys.png" alt="Universal Settings UI & 12 Live-Recorded Custom Hotkeys" />
-      <p align="center"><strong>Settings &amp; 12 Live-Recorded Hotkeys (<code>Ctrl+,</code>)</strong> · <code>Alt+A</code> / <code>Alt+S</code> defaults</p>
+      <img src="docs/screenshots/12-settings-hotkeys.png" alt="Settings Hotkeys Tab with Real-Time Global Hotkey Status Badges" />
+      <p align="center"><strong>Settings · 12 Live-Recorded Hotkeys (<code>Ctrl+,</code>)</strong> · Live <code>Active / Smart Takeover</code> badges</p>
     </td>
     <td width="50%">
-      <img src="docs/screenshots/04-ctrlk-palette.png" alt="Ctrl+K Command Palette" />
-      <p align="center"><strong><code>Ctrl+K</code> 0ms Command Palette</strong> · Live-synced custom keycaps</p>
+      <img src="docs/screenshots/14-settings-general-tray.png" alt="Settings General & Background Tray Control Tab" />
+      <p align="center"><strong>Settings · General &amp; Background Tray</strong> · Default close-to-tray (~15 MB) &amp; live status card</p>
     </td>
   </tr>
   <tr>
@@ -114,9 +115,15 @@ Benchmarked on Windows 11 x64 against the `v1.0.0` release build:
     </td>
   </tr>
   <tr>
+    <td colspan="2" align="center">
+      <img src="docs/screenshots/04-ctrlk-palette.png" alt="Ctrl+K Command Palette" width="76%" />
+      <p align="center"><strong><code>Ctrl+K</code> 0ms Command Palette</strong> · Live-synced custom keycaps</p>
+    </td>
+  </tr>
+  <tr>
     <td width="50%" align="center">
       <img src="docs/screenshots/11-installer-ui.png" alt="Native Zero-UAC Installer" />
-      <p align="center"><strong>Native Zero-UAC Installer (5.22 MB)</strong> · Ready for <code>Alt+A</code> capture</p>
+      <p align="center"><strong>Native Zero-UAC Installer (5.23 MB)</strong> · Ready for <code>Alt+A</code> capture</p>
     </td>
     <td width="50%" align="center">
       <img src="docs/screenshots/05-snap-720px.png" alt="720px Responsive Layout" width="320" />
@@ -131,7 +138,7 @@ Download the latest release from [GitHub Releases](https://github.com/XinHammer/
 
 ### Option 1: Native Double-Click Installer (Recommended · Zero UAC)
 
-1. Download and run `DachuiPhotoViewer-Setup-v1.0.0-win64.exe` (5.22 MB).
+1. Download and run `DachuiPhotoViewer-Setup-v1.0.0-win64.exe` (5.23 MB).
 2. Installs per-user into `%LocalAppData%\Programs\DachuiPhotoViewer` with no administrator prompt, registering Start Menu shortcuts, optional tray autostart, Windows 11 Default Apps, and Explorer context menus.
 3. Silent CLI switches:
    ```powershell
@@ -155,19 +162,19 @@ Download the latest release from [GitHub Releases](https://github.com/XinHammer/
 
 | Asset | Size | SHA256 |
 | --- | --- | --- |
-| `DachuiPhotoViewer-Setup-v1.0.0-win64.exe` | 5.22 MB | `7bc0923146e444b0b6052a546545ddc69753205dc8fe6745dcd17d11c0edd59a` |
-| `DachuiPhotoViewer-Portable-v1.0.0-win64.zip` | 1.55 MB | `57e1b75cdf07ed307c526c4c94942223ae50892072ba4e7c402b3786f5033205` |
+| `DachuiPhotoViewer-Setup-v1.0.0-win64.exe` | 5.23 MB | `f48bea716449bd844d70a2ba2a518b59732d6801818cd7c461d763f14f285c95` |
+| `DachuiPhotoViewer-Portable-v1.0.0-win64.zip` | 1.55 MB | `65f5710453c256f8a986c1214e947bacf310dcb945eebe1ec6671c4e97c5456c` |
 
 ## Keyboard Shortcuts & Customization
 
 > Open Settings from anywhere via **`Ctrl+,`**, the top-bar **gear icon**, the `Ctrl+K` Command Palette, or the system tray menu. All **12 customizable hotkeys** marked **(Customizable)** below (2 global + 10 viewer/workflow bindings) support **live key-recording** on click, conflict protection, one-click reset to defaults, and instant sync across the Command Palette, context menu, and tray.
 
-### Global Hotkeys (Active System-Wide)
+### Global Hotkeys (Active System-Wide · `RegisterHotKey` + `WH_KEYBOARD_LL` Smart Takeover)
 
 | Default Shortcut | Action |
 | --- | --- |
-| `Alt+A` | Multi-monitor magnetic screenshot & 6-tool annotation (Customizable) |
-| `Alt+S` | Scrolling long screenshot (live side-docked preview, `WDA_EXCLUDEFROMCAPTURE` invisibility & sticky-bar anti-ghosting stitcher; Customizable) |
+| `Alt+A` | Multi-monitor magnetic screenshot & 6-tool annotation (with conflict fallback takeover & live status badge; Customizable) |
+| `Alt+S` | Scrolling long screenshot (live side-docked preview, `WDA_EXCLUDEFROMCAPTURE` invisibility, sticky-bar anti-ghosting stitcher & conflict fallback takeover; Customizable) |
 
 ### Main Viewer
 
@@ -218,7 +225,7 @@ dachui-photo-viewer.exe --register
 dachui-photo-viewer.exe --unregister
 ```
 
-Supported flags: `--theme <dark|light>`, `--width <px>`, `--height <px>`, `--zoom <scale>`, `--exif`, `--arena`, `--pin`, `--eyedropper`, `--palette`, `--settings`, `--tray`, `--isolated`.
+Supported flags: `--theme <dark|light>`, `--width <px>`, `--height <px>`, `--zoom <scale>`, `--exif`, `--arena`, `--pin`, `--eyedropper`, `--palette`, `--settings`, `--settings-general`, `--tray`, `--isolated`.
 
 ## Building from Source
 

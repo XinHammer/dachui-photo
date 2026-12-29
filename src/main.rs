@@ -38,10 +38,11 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use theme::{TITLEBAR_HEIGHT, ThemeMode};
 use tray::{
-    COPYDATA_OPEN_PATH, ClipboardContent, HOTKEY_CAPTURE_ID, HOTKEY_SCROLL_ID, SingleInstanceGuard,
-    TRAY_CMD_CAPTURE, TRAY_CMD_EXIT, TRAY_CMD_OPEN_SETTINGS, TRAY_CMD_SCROLL_CAPTURE,
-    TRAY_CMD_SHOW_MAIN, TRAY_CMD_TOGGLE_AUTOSTART, TrayController, WM_TRAY_ICON,
-    read_clipboard_image_or_files, register_global_hotkeys, save_file_dialog, start_ole_file_drag,
+    COPYDATA_OPEN_PATH, ClipboardContent, GlobalHotkeyStates, HOTKEY_CAPTURE_ID, HOTKEY_SCROLL_ID,
+    SingleInstanceGuard, TRAY_CMD_CAPTURE, TRAY_CMD_EXIT, TRAY_CMD_OPEN_SETTINGS,
+    TRAY_CMD_SCROLL_CAPTURE, TRAY_CMD_SHOW_MAIN, TRAY_CMD_TOGGLE_AUTOSTART, TrayController,
+    WM_APP_HOTKEY_FALLBACK, WM_TRAY_ICON, read_clipboard_image_or_files, register_global_hotkeys,
+    register_taskbar_created_message, save_file_dialog, set_ll_hook_paused, start_ole_file_drag,
     unregister_global_hotkeys,
 };
 use win_ops::{
@@ -119,6 +120,7 @@ struct CliOptions {
     isolated: bool,
     // 确定性真机截图自查触发器
     open_settings: bool,
+    settings_general_tab: bool,
     demo_capture: bool,
     demo_sticky: bool,
     demo_scroll_preview: bool,
@@ -165,6 +167,10 @@ fn parse_cli() -> CliOptions {
             }
             "--exif" => opts.open_exif = true,
             "--settings" => opts.open_settings = true,
+            "--settings-general" => {
+                opts.open_settings = true;
+                opts.settings_general_tab = true;
+            }
             "--palette" => opts.open_palette = true,
             "--palette-query" => {
                 if let Some(v) = args.get(i + 1) {
@@ -238,7 +244,9 @@ struct WindowApp {
     engine: ImageEngine,
     renderer: Renderer,
     tray: TrayController,
-    tray_resident: bool,
+    isolated: bool,
+    tray_balloon_shown: bool,
+    taskbar_created_msg: u32,
     force_exit: bool,
     pending_scan: Arc<Mutex<Option<ScanResult>>>,
     pending_ocr: Arc<Mutex<Option<Result<OcrResult, String>>>>,
@@ -278,15 +286,17 @@ fn key_down(vk: i32) -> bool {
 }
 
 /// 记录最近一次全局热键注册结果，便于托盘运行诊断（卸载时随 %TEMP%\DachuiPhotoViewer 一并清理）
-fn write_hotkey_status_probe(hotkeys: &config::HotkeyMap, res: (bool, bool)) {
+fn write_hotkey_status_probe(hotkeys: &config::HotkeyMap, st: GlobalHotkeyStates) {
     let dir = std::env::temp_dir().join("DachuiPhotoViewer");
     let _ = std::fs::create_dir_all(&dir);
     let line = format!(
-        "region={} (ok={}); scroll={} (ok={})\n",
+        "region={} (status={:?}, active={}); scroll={} (status={:?}, active={})\n",
         hotkeys.capture_region.format_label(),
-        res.0,
+        st.region,
+        st.region.is_active(),
         hotkeys.capture_scroll.format_label(),
-        res.1
+        st.scroll,
+        st.scroll.is_active()
     );
     let _ = std::fs::write(dir.join("last_hotkey_status.txt"), line);
 }
@@ -691,29 +701,71 @@ impl WindowApp {
         let was_recording = self.state.settings.recording.take().is_some();
         self.state.settings.open = false;
         self.state.settings.status_msg = None;
+        set_ll_hook_paused(false);
         if was_recording {
             self.sync_global_hotkeys_now();
         }
         self.request_paint();
     }
 
-    fn sync_global_hotkeys_now(&mut self) -> (bool, bool) {
+    fn sync_global_hotkeys_now(&mut self) -> GlobalHotkeyStates {
+        if self.isolated {
+            return self.state.hotkey_states;
+        }
         let res = register_global_hotkeys(self.hwnd, &self.state.config.hotkeys);
+        self.state.hotkey_states = res;
         self.tray.update_tip(&self.state.config.hotkeys);
         write_hotkey_status_probe(&self.state.config.hotkeys, res);
         res
+    }
+
+    fn hide_to_tray_now(&mut self) {
+        if !self.no_commit_trash && !self.state.pending_trash.is_empty() {
+            let to_delete = self.state.take_pending_trash();
+            let _ = move_paths_to_recycle_bin(&to_delete);
+        }
+        self.state.settings.open = false;
+        self.state.palette.open = false;
+        self.state.context_menu.open = false;
+        // 释放高清解码位图与 GPU 纹理，将后台常驻内存稳压在 ~15 MB
+        self.engine.clear_cache();
+        self.renderer.clear_bitmap_cache();
+        if !self.isolated && !self.tray.is_active() {
+            self.state.tray_installed = self.tray.install(&self.state.config.hotkeys);
+        }
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+        if !self.isolated && !self.tray_balloon_shown {
+            self.tray_balloon_shown = true;
+            self.tray.show_first_hide_balloon(&self.state.config.hotkeys);
+        }
+    }
+
+    fn restore_from_tray(&mut self) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_RESTORE);
+            let _ = ShowWindow(self.hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(self.hwnd);
+        }
+        if !self.state.items.is_empty() {
+            self.schedule_prefetch();
+        }
+        self.request_paint();
     }
 
     fn begin_recording_hotkey(&mut self, action: HotkeyAction) {
         if self.state.settings.recording == Some(action) {
             self.state.settings.recording = None;
             self.state.settings.status_msg = None;
+            set_ll_hook_paused(false);
             self.sync_global_hotkeys_now();
             self.request_paint();
             return;
         }
-        // 录制全局热键前先临时注销全局钩子，确保按下原热键时能被窗口完整捕获而不是触发截屏
-        if action.is_global() {
+        // 录制全局热键前先暂停低级键盘钩子并临时注销全局热键，确保原按键完整进入录制框
+        set_ll_hook_paused(true);
+        if action.is_global() && !self.isolated {
             unregister_global_hotkeys(self.hwnd);
         }
         self.state.settings.recording = Some(action);
@@ -732,23 +784,29 @@ impl WindowApp {
             }
             Ok(()) => {
                 self.state.settings.recording = None;
+                set_ll_hook_paused(false);
                 let _ = self.state.config.save();
                 let label = binding.format_label();
                 if action.is_global() {
-                    let (reg_ok, scr_ok) = self.sync_global_hotkeys_now();
-                    let ok = match action {
-                        HotkeyAction::CaptureRegion => reg_ok,
-                        HotkeyAction::CaptureScroll => scr_ok,
-                        _ => true,
-                    };
-                    if ok {
-                        self.state.settings.status_msg =
-                            Some((format!("已将「{}」设为 {label}（全局即时生效）", action.label()), false));
-                    } else {
-                        self.state.settings.status_msg = Some((
-                            format!("{label} 已被其他程序占用，请点击重新录制"),
-                            true,
-                        ));
+                    let st = self.sync_global_hotkeys_now();
+                    let act_st = st.of(action).unwrap_or(tray::GlobalHotkeyStatus::Registered);
+                    match act_st {
+                        tray::GlobalHotkeyStatus::Registered => {
+                            self.state.settings.status_msg =
+                                Some((format!("已将「{}」设为 {label}（已生效）", action.label()), false));
+                        }
+                        tray::GlobalHotkeyStatus::HookFallback => {
+                            self.state.settings.status_msg = Some((
+                                format!("已将「{}」设为 {label}（已智能接管冲突热键）", action.label()),
+                                false,
+                            ));
+                        }
+                        _ => {
+                            self.state.settings.status_msg = Some((
+                                format!("{label} 暂时未能注册，请点击重新录制"),
+                                true,
+                            ));
+                        }
                     }
                 } else {
                     self.state.settings.status_msg =
@@ -762,6 +820,7 @@ impl WindowApp {
     fn clear_hotkey_binding(&mut self, action: HotkeyAction) {
         self.state.config.hotkeys.clear(action);
         self.state.settings.recording = None;
+        set_ll_hook_paused(false);
         let _ = self.state.config.save();
         if action.is_global() {
             self.sync_global_hotkeys_now();
@@ -774,17 +833,38 @@ impl WindowApp {
     fn reset_all_hotkeys_default(&mut self) {
         self.state.config.hotkeys.reset_defaults();
         self.state.settings.recording = None;
+        set_ll_hook_paused(false);
         let _ = self.state.config.save();
-        let (reg_ok, _) = self.sync_global_hotkeys_now();
-        if reg_ok {
-            self.state.settings.status_msg =
-                Some(("已恢复全部默认快捷键（截图 Alt+A · 长截图 Alt+S）".to_string(), false));
+        let st = self.sync_global_hotkeys_now();
+        if st.region.is_active() {
+            self.state.settings.status_msg = Some((
+                format!(
+                    "已恢复全部默认快捷键（截图 Alt+A {} · 长截图 Alt+S {}）",
+                    st.region.short_label(),
+                    st.scroll.short_label()
+                ),
+                false,
+            ));
         } else {
             self.state.settings.status_msg = Some((
-                "已恢复默认，但 Alt+A 已被其他程序占用，可点击改键".to_string(),
+                "已恢复默认，但 Alt+A 暂时未能生效，可点击改键".to_string(),
                 true,
             ));
         }
+        self.request_paint();
+    }
+
+    fn toggle_close_to_tray(&mut self) {
+        self.state.config.close_to_tray = !self.state.config.close_to_tray;
+        let _ = self.state.config.save();
+        self.state.settings.status_msg = Some((
+            if self.state.config.close_to_tray {
+                "已开启：关闭窗口时自动常驻右下角托盘".to_string()
+            } else {
+                "已关闭：点击关闭按钮将直接退出程序".to_string()
+            },
+            false,
+        ));
         self.request_paint();
     }
 
@@ -1407,6 +1487,14 @@ impl WindowApp {
             HitId::SettingsHotkeyBtn(act) => self.begin_recording_hotkey(act),
             HitId::SettingsResetHotkeys => self.reset_all_hotkeys_default(),
             HitId::SettingsToggleAutostart => self.toggle_autostart(),
+            HitId::SettingsToggleCloseToTray => self.toggle_close_to_tray(),
+            HitId::SettingsHideToTray => self.hide_to_tray_now(),
+            HitId::SettingsForceExit => {
+                self.force_exit = true;
+                unsafe {
+                    let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
             HitId::SettingsThemeDark => self.set_theme_mode(ThemeMode::Dark),
             HitId::SettingsThemeLight => self.set_theme_mode(ThemeMode::Light),
             HitId::SettingsWheelZoom => self.set_wheel_mode(WheelMode::Zoom),
@@ -1464,6 +1552,7 @@ impl WindowApp {
                 if vk == VK_ESCAPE.0 {
                     self.state.settings.recording = None;
                     self.state.settings.status_msg = None;
+                    set_ll_hook_paused(false);
                     if rec_act.is_global() {
                         self.sync_global_hotkeys_now();
                     }
@@ -1885,7 +1974,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
 
-        WM_HOTKEY => {
+        WM_HOTKEY | WM_APP_HOTKEY_FALLBACK => {
             match wparam.0 as i32 {
                 HOTKEY_CAPTURE_ID => app.execute_command(CommandId::StartCapture),
                 HOTKEY_SCROLL_ID => app.execute_command(CommandId::StartScrollCapture),
@@ -1896,15 +1985,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 
         WM_TRAY_ICON => {
             let ev = (lparam.0 as u32) & 0xFFFF;
-            if ev == WM_LBUTTONDBLCLK {
-                unsafe {
-                    let _ = ShowWindow(hwnd, SW_SHOW);
-                    let _ = SetForegroundWindow(hwnd);
-                }
-                app.request_paint();
+            if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
+                app.restore_from_tray();
             } else if ev == WM_RBUTTONUP {
-                app.tray
-                    .show_context_menu(&app.state.config.hotkeys, app.state.config.autostart);
+                app.tray.show_context_menu(
+                    &app.state.config.hotkeys,
+                    app.state.hotkey_states,
+                    app.state.config.autostart,
+                );
             }
             LRESULT(0)
         }
@@ -1913,15 +2001,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             match wparam.0 & 0xFFFF {
                 TRAY_CMD_CAPTURE => app.execute_command(CommandId::StartCapture),
                 TRAY_CMD_SCROLL_CAPTURE => app.execute_command(CommandId::StartScrollCapture),
-                TRAY_CMD_SHOW_MAIN => unsafe {
-                    let _ = ShowWindow(hwnd, SW_SHOW);
-                    let _ = SetForegroundWindow(hwnd);
-                },
+                TRAY_CMD_SHOW_MAIN => app.restore_from_tray(),
                 TRAY_CMD_OPEN_SETTINGS => {
-                    unsafe {
-                        let _ = ShowWindow(hwnd, SW_SHOW);
-                        let _ = SetForegroundWindow(hwnd);
-                    }
+                    app.restore_from_tray();
                     app.open_settings_panel(Some(SettingsTab::Hotkeys));
                 }
                 TRAY_CMD_TOGGLE_AUTOSTART => app.toggle_autostart(),
@@ -1946,10 +2028,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 if !path_s.is_empty() {
                     app.open_path(Path::new(&path_s));
                 }
-                unsafe {
-                    let _ = ShowWindow(hwnd, SW_SHOW);
-                    let _ = SetForegroundWindow(hwnd);
-                }
+                app.restore_from_tray();
             }
             LRESULT(1)
         }
@@ -2439,8 +2518,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
 
         WM_CLOSE => {
-            if app.tray_resident && !app.force_exit {
-                unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+            if !app.force_exit && !app.isolated && app.state.config.close_to_tray {
+                app.hide_to_tray_now();
                 return LRESULT(0);
             }
             if !app.no_commit_trash && !app.state.pending_trash.is_empty() {
@@ -2465,7 +2544,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
 
-        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        _ => {
+            // Windows Explorer 重启后自动重新挂回托盘图标，绝不消失
+            if msg != 0 && msg == app.taskbar_created_msg && !app.isolated {
+                app.state.tray_installed = app.tray.reinstall_after_explorer_restart(&app.state.config.hotkeys);
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
     }
 }
 
@@ -2756,18 +2842,27 @@ fn main() {
     });
 
     let renderer = Renderer::try_new(hwnd).expect("Direct2D/DirectWrite init failed");
+    let taskbar_created_msg = register_taskbar_created_message();
     let mut tray_ctrl = TrayController::new(hwnd);
     if !opts.isolated {
-        tray_ctrl.install(&state.config.hotkeys);
-        let reg_res = register_global_hotkeys(hwnd, &state.config.hotkeys);
-        write_hotkey_status_probe(&state.config.hotkeys, reg_res);
-        if !reg_res.0 && !opts.tray_mode {
+        state.tray_installed = tray_ctrl.install(&state.config.hotkeys);
+        let reg_st = register_global_hotkeys(hwnd, &state.config.hotkeys);
+        state.hotkey_states = reg_st;
+        write_hotkey_status_probe(&state.config.hotkeys, reg_st);
+        if !reg_st.region.is_active() && !opts.tray_mode {
             let hk = state.config.hotkeys.capture_region.format_label();
             state.show_toast(
-                &format!("{hk} 已被其他程序占用，点右上角设置可一键改键"),
+                &format!("{hk} 暂时未能注册，点右上角设置可一键改键"),
                 false,
             );
         }
+    } else if opts.open_settings {
+        // 独立截图自查模式下模拟真实常驻状态以完整展示状态微标与托盘卡片排版
+        state.tray_installed = true;
+        state.hotkey_states = GlobalHotkeyStates {
+            region: tray::GlobalHotkeyStatus::HookFallback,
+            scroll: tray::GlobalHotkeyStatus::Registered,
+        };
     }
 
     let mut app = Box::new(WindowApp {
@@ -2776,7 +2871,9 @@ fn main() {
         engine,
         renderer,
         tray: tray_ctrl,
-        tray_resident: opts.tray_mode,
+        isolated: opts.isolated,
+        tray_balloon_shown: false,
+        taskbar_created_msg,
         force_exit: false,
         pending_scan: Arc::new(Mutex::new(None)),
         pending_ocr: Arc::new(Mutex::new(None)),
@@ -2812,7 +2909,11 @@ fn main() {
     }
     if opts.open_settings {
         app.state.settings.open = true;
-        app.state.settings.tab = SettingsTab::Hotkeys;
+        app.state.settings.tab = if opts.settings_general_tab {
+            SettingsTab::General
+        } else {
+            SettingsTab::Hotkeys
+        };
     }
     if opts.open_palette {
         app.state.palette.open = true;

@@ -525,6 +525,8 @@ pub struct AppConfig {
     pub wheel_navigate: bool,
     pub beautify_preset: BeautifyPreset,
     pub autostart: bool,
+    /// 点击关闭按钮时默认隐藏到系统托盘常驻后台（保持截图热键随时可用）
+    pub close_to_tray: bool,
 }
 
 impl Default for AppConfig {
@@ -535,6 +537,7 @@ impl Default for AppConfig {
             wheel_navigate: false,
             beautify_preset: BeautifyPreset::IceBlue,
             autostart: false,
+            close_to_tray: true,
         }
     }
 }
@@ -594,6 +597,10 @@ impl AppConfig {
             "  \"autostart\": {},\n",
             if self.autostart { "true" } else { "false" }
         ));
+        out.push_str(&format!(
+            "  \"close_to_tray\": {},\n",
+            if self.close_to_tray { "true" } else { "false" }
+        ));
         for (idx, &act) in HotkeyAction::ALL.iter().enumerate() {
             let val = if self.hotkeys.get(act).is_bound() {
                 self.hotkeys.get(act).format_label()
@@ -628,6 +635,9 @@ impl AppConfig {
         }
         if let Some(v) = extract_json_bool(text, "autostart") {
             cfg.autostart = v;
+        }
+        if let Some(v) = extract_json_bool(text, "close_to_tray") {
+            cfg.close_to_tray = v;
         }
 
         // 平滑兼容旧版仅保存 capture_hotkey 字段的配置
@@ -788,6 +798,7 @@ mod tests {
             wheel_navigate: true,
             beautify_preset: BeautifyPreset::SoftGray,
             autostart: true,
+            close_to_tray: false,
         };
         cfg.hotkeys
             .set_checked(
@@ -805,15 +816,17 @@ mod tests {
         let _ = fs::remove_file(&tmp);
         assert_eq!(loaded, cfg);
 
-        // 平滑兼容旧版仅含 capture_hotkey 的 config.json
+        // 平滑兼容旧版仅含 capture_hotkey 的 config.json（close_to_tray 默认升级为 true）
         let legacy = AppConfig::from_json("{\n  \"capture_hotkey\": \"Ctrl+Shift+A\",\n  \"theme\": \"light\"\n}");
         assert_eq!(legacy.hotkeys.capture_region.format_label(), "Ctrl+Shift+A");
         assert_eq!(legacy.hotkeys.capture_scroll.format_label(), "Alt+S");
         assert_eq!(legacy.theme, ThemeMode::Light);
+        assert!(legacy.close_to_tray);
 
-        // 损坏文件回退至出厂默认（Alt+A）
+        // 损坏文件回退至出厂默认（Alt+A + close_to_tray=true）
         let fallback = AppConfig::from_json("NOT JSON {{{{");
         assert_eq!(fallback, AppConfig::default());
+        assert!(fallback.close_to_tray);
     }
 
     #[test]

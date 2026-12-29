@@ -10,6 +10,7 @@
 use crate::config::{AppConfig, BeautifyPreset, HotkeyAction};
 use crate::ocr::OcrResult;
 use crate::theme::{EXIF_DRAWER_DEFAULT_W, EXIF_DRAWER_MAX_W, EXIF_DRAWER_MIN_W, ThemeMode};
+use crate::tray::GlobalHotkeyStates;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -504,6 +505,10 @@ pub struct AppState {
 
     // 高颜值套壳预览（B 键）
     pub beautify: BeautifyState,
+
+    // 全局热键实时状态与后台托盘运行状态（供设置面板与托盘菜单直观展示）
+    pub hotkey_states: GlobalHotkeyStates,
+    pub tray_installed: bool,
 }
 
 impl Default for AppState {
@@ -565,6 +570,8 @@ impl AppState {
                 preset: bp,
                 virtual_path: None,
             },
+            hotkey_states: GlobalHotkeyStates::default(),
+            tray_installed: false,
         }
     }
 

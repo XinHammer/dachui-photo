@@ -11,6 +11,7 @@ use crate::config::{BeautifyPreset, HotkeyAction};
 use crate::engine::{CacheEntry, DecodedImage, ImageEngine};
 use crate::exif::ImageMeta;
 use crate::state::{AppState, CommandId, SettingsTab, WheelMode};
+use crate::tray::GlobalHotkeyStatus;
 use crate::theme::{
     CAPTION_BTN_WIDTH, CAPTION_RESERVED_RIGHT, COMMAND_PALETTE_WIDTH, FOCUS_RING_WIDTH,
     FONT_BODY_DIP, FONT_HERO_DIP, FONT_MIN_DIP, FONT_SECTION_DIP, FONT_TITLE_DIP, Palette,
@@ -102,6 +103,9 @@ pub enum HitId {
     SettingsHotkeyBtn(HotkeyAction),
     SettingsResetHotkeys,
     SettingsToggleAutostart,
+    SettingsToggleCloseToTray,
+    SettingsHideToTray,
+    SettingsForceExit,
     SettingsThemeDark,
     SettingsThemeLight,
     SettingsWheelZoom,
@@ -474,6 +478,12 @@ impl Renderer {
         self.bitmaps.clear();
         self.bitmap_order.clear();
         self.rt = None;
+    }
+
+    /// 隐藏到后台托盘时释放全部 Direct2D 位图显存，仅保留轻巧窗口框架
+    pub fn clear_bitmap_cache(&mut self) {
+        self.bitmaps.clear();
+        self.bitmap_order.clear();
     }
 
     fn ensure_rt(&mut self) -> Option<ID2D1HwndRenderTarget> {
@@ -2524,29 +2534,70 @@ impl Renderer {
                 }
             }
             SettingsTab::General => {
-                let mut y = body_top + 16.0;
-
-                // 1. 开机静默常驻托盘
-                let r1 = rect(inner_l, y, inner_r, y + 54.0);
-                self.draw_text(rt, "开机静默常驻托盘", &self.fmt_body_bold, rect(r1.left, r1.top + 6.0, r1.right - 70.0, r1.top + 26.0), pal.text_primary);
+                let mut y = body_top + 10.0;
                 let cap_str = state.config.hotkeys.get(HotkeyAction::CaptureRegion).format_label();
+
+                // 1. 关闭窗口默认最小化到右下角托盘（默认开启）
+                let r0 = rect(inner_l, y, inner_r, y + 48.0);
                 self.draw_text(
                     rt,
-                    &format!("开机后台极轻常驻，随时按下 {cap_str} 截屏"),
+                    "关闭窗口时最小化到右下角托盘",
+                    &self.fmt_body_bold,
+                    rect(r0.left, r0.top + 3.0, r0.right - 64.0, r0.top + 23.0),
+                    pal.text_primary,
+                );
+                self.draw_text(
+                    rt,
+                    &format!("保持 {cap_str} 随时可用，后台释放画布仅占约 15 MB 内存"),
                     &self.fmt_caption,
-                    rect(r1.left, r1.top + 28.0, r1.right - 70.0, r1.top + 46.0),
+                    rect(r0.left, r0.top + 24.0, r0.right - 64.0, r0.top + 42.0),
                     pal.text_secondary,
                 );
-                let sw_r = rect(r1.right - 44.0, r1.top + 15.0, r1.right, r1.top + 39.0);
-                self.push_hit(HitId::SettingsToggleAutostart, sw_r, true);
-                self.draw_toggle_switch(rt, pal, sw_r, state.config.autostart, self.hovered_hit == HitId::SettingsToggleAutostart);
-                y += 58.0;
+                let sw0 = rect(r0.right - 44.0, r0.top + 12.0, r0.right, r0.top + 36.0);
+                self.push_hit(HitId::SettingsToggleCloseToTray, sw0, true);
+                self.draw_toggle_switch(
+                    rt,
+                    pal,
+                    sw0,
+                    state.config.close_to_tray,
+                    self.hovered_hit == HitId::SettingsToggleCloseToTray,
+                );
+                y += 50.0;
                 self.draw_divider(rt, pal, inner_l, inner_r, y);
-                y += 14.0;
+                y += 8.0;
 
-                // 2. 外观主题
-                self.draw_text(rt, "外观主题", &self.fmt_body_bold, rect(inner_l, y, inner_l + 160.0, y + 32.0), pal.text_primary);
-                let th_r = rect(inner_r - 200.0, y, inner_r, y + 32.0);
+                // 2. 开机静默常驻托盘
+                let r1 = rect(inner_l, y, inner_r, y + 46.0);
+                self.draw_text(
+                    rt,
+                    "开机静默常驻托盘",
+                    &self.fmt_body_bold,
+                    rect(r1.left, r1.top + 3.0, r1.right - 64.0, r1.top + 22.0),
+                    pal.text_primary,
+                );
+                self.draw_text(
+                    rt,
+                    &format!("开机自动后台常驻，随时按下 {cap_str} 秒截屏"),
+                    &self.fmt_caption,
+                    rect(r1.left, r1.top + 23.0, r1.right - 64.0, r1.top + 41.0),
+                    pal.text_secondary,
+                );
+                let sw1 = rect(r1.right - 44.0, r1.top + 11.0, r1.right, r1.top + 35.0);
+                self.push_hit(HitId::SettingsToggleAutostart, sw1, true);
+                self.draw_toggle_switch(
+                    rt,
+                    pal,
+                    sw1,
+                    state.config.autostart,
+                    self.hovered_hit == HitId::SettingsToggleAutostart,
+                );
+                y += 48.0;
+                self.draw_divider(rt, pal, inner_l, inner_r, y);
+                y += 9.0;
+
+                // 3. 外观主题
+                self.draw_text(rt, "外观主题", &self.fmt_body_bold, rect(inner_l, y, inner_l + 150.0, y + 30.0), pal.text_primary);
+                let th_r = rect(inner_r - 200.0, y, inner_r, y + 30.0);
                 self.draw_seg_pair(
                     rt,
                     pal,
@@ -2554,13 +2605,13 @@ impl Renderer {
                     ("柔和深炭色", HitId::SettingsThemeDark, state.theme.is_dark()),
                     ("冰晶浅色", HitId::SettingsThemeLight, !state.theme.is_dark()),
                 );
-                y += 46.0;
+                y += 38.0;
                 self.draw_divider(rt, pal, inner_l, inner_r, y);
-                y += 14.0;
+                y += 9.0;
 
-                // 3. 鼠标滚轮行为
-                self.draw_text(rt, "鼠标滚轮行为", &self.fmt_body_bold, rect(inner_l, y, inner_l + 160.0, y + 32.0), pal.text_primary);
-                let wh_r = rect(inner_r - 200.0, y, inner_r, y + 32.0);
+                // 4. 鼠标滚轮行为
+                self.draw_text(rt, "鼠标滚轮行为", &self.fmt_body_bold, rect(inner_l, y, inner_l + 150.0, y + 30.0), pal.text_primary);
+                let wh_r = rect(inner_r - 200.0, y, inner_r, y + 30.0);
                 self.draw_seg_pair(
                     rt,
                     pal,
@@ -2568,14 +2619,14 @@ impl Renderer {
                     ("缩放画面", HitId::SettingsWheelZoom, state.wheel_mode == WheelMode::Zoom),
                     ("切换图片", HitId::SettingsWheelNav, state.wheel_mode == WheelMode::Navigate),
                 );
-                y += 46.0;
+                y += 38.0;
                 self.draw_divider(rt, pal, inner_l, inner_r, y);
-                y += 14.0;
+                y += 9.0;
 
-                // 4. 汇报套壳默认背景
-                self.draw_text(rt, "汇报套壳默认背景", &self.fmt_body_bold, rect(inner_l, y, inner_l + 170.0, y + 32.0), pal.text_primary);
+                // 5. 汇报套壳默认背景
+                self.draw_text(rt, "汇报套壳默认背景", &self.fmt_body_bold, rect(inner_l, y, inner_l + 160.0, y + 30.0), pal.text_primary);
                 let presets = [BeautifyPreset::IceBlue, BeautifyPreset::SoftGray, BeautifyPreset::PorcelainWhite];
-                let seg3_r = rect(inner_r - 246.0, y, inner_r, y + 32.0);
+                let seg3_r = rect(inner_r - 246.0, y, inner_r, y + 30.0);
                 if let Ok(b) = rt.CreateSolidColorBrush(&pal.subtle_bg, None) {
                     rt.FillRoundedRectangle(&rrect(seg3_r, RADIUS_BUTTON), &b);
                 }
@@ -2600,14 +2651,13 @@ impl Renderer {
                     }
                     self.draw_text(rt, pr.label(), &self.fmt_caption_center, br, if active { pal.on_accent } else { pal.text_secondary });
                 }
-                y += 46.0;
+                y += 38.0;
                 self.draw_divider(rt, pal, inner_l, inner_r, y);
-                y += 16.0;
+                y += 10.0;
 
-                // 5. Windows 默认应用设置直达按钮
-                self.draw_text(rt, "Windows 默认看图应用", &self.fmt_body_bold, rect(inner_l, y, inner_l + 200.0, y + 20.0), pal.text_primary);
-                self.draw_text(rt, "注册全部图片关联与右键菜单并直达系统设置", &self.fmt_caption, rect(inner_l, y + 22.0, inner_r - 196.0, y + 40.0), pal.text_secondary);
-                let def_btn = rect(inner_r - 188.0, y + 4.0, inner_r, y + 36.0);
+                // 6. Windows 默认应用设置直达按钮
+                self.draw_text(rt, "Windows 默认看图应用", &self.fmt_body_bold, rect(inner_l, y + 5.0, inner_l + 190.0, y + 25.0), pal.text_primary);
+                let def_btn = rect(inner_r - 188.0, y, inner_r, y + 30.0);
                 self.push_hit(HitId::SettingsOpenDefaultApps, def_btn, true);
                 let d_bg = if self.hovered_hit == HitId::SettingsOpenDefaultApps {
                     pal.primary_btn_hover
@@ -2618,6 +2668,62 @@ impl Renderer {
                     rt.FillRoundedRectangle(&rrect(def_btn, RADIUS_BUTTON), &b);
                 }
                 self.draw_text(rt, "打开 Windows 默认应用设置", &self.fmt_caption_center, def_btn, pal.on_accent);
+                y += 42.0;
+
+                // 7. 后台与托盘实时状态卡片（一眼看清后台在哪 + 一键试用最小化/彻底退出）
+                let card_r = rect(inner_l, y, inner_r, y + 76.0);
+                if let Ok(bg) = rt.CreateSolidColorBrush(&pal.subtle_bg, None) {
+                    rt.FillRoundedRectangle(&rrect(card_r, RADIUS_BUTTON), &bg);
+                }
+                if let Ok(bd) = rt.CreateSolidColorBrush(&pal.hairline, None) {
+                    rt.DrawRoundedRectangle(&rrect(card_r, RADIUS_BUTTON), &bd, 1.0, None);
+                }
+                let dot_col = if state.tray_installed { pal.success } else { pal.warning };
+                if let Ok(db) = rt.CreateSolidColorBrush(&dot_col, None) {
+                    rt.FillEllipse(
+                        &D2D1_ELLIPSE { point: pt(card_r.left + 16.0, card_r.top + 20.0), radiusX: 4.0, radiusY: 4.0 },
+                        &db,
+                    );
+                }
+                let tray_status_line = if state.tray_installed {
+                    "后台托盘已运行 · 任务栏右下角（或点 ^ 展开）可见大锤图标"
+                } else {
+                    "当前为独立预览模式 · 正式启动后常驻任务栏右下角托盘"
+                };
+                self.draw_text(
+                    rt,
+                    tray_status_line,
+                    &self.fmt_caption,
+                    rect(card_r.left + 26.0, card_r.top + 9.0, card_r.right - 12.0, card_r.top + 31.0),
+                    pal.text_primary,
+                );
+
+                // 底部两枚克制快捷动作：最小化到托盘试试 + 彻底退出后台
+                let hide_r = rect(card_r.left + 14.0, card_r.top + 38.0, card_r.left + 158.0, card_r.top + 66.0);
+                let exit_r = rect(hide_r.right + 10.0, card_r.top + 38.0, hide_r.right + 124.0, card_r.top + 66.0);
+                self.push_hit(HitId::SettingsHideToTray, hide_r, true);
+                self.push_hit(HitId::SettingsForceExit, exit_r, true);
+
+                let h_bg = if self.hovered_hit == HitId::SettingsHideToTray { pal.hover_overlay } else { pal.card_bg };
+                if let Ok(b) = rt.CreateSolidColorBrush(&h_bg, None) {
+                    rt.FillRoundedRectangle(&rrect(hide_r, RADIUS_KEYCAP), &b);
+                }
+                if let Ok(bd) = rt.CreateSolidColorBrush(&pal.border_strong, None) {
+                    rt.DrawRoundedRectangle(&rrect(hide_r, RADIUS_KEYCAP), &bd, 1.0, None);
+                }
+                self.draw_text(rt, "最小化到托盘试试", &self.fmt_caption_center, hide_r, pal.text_primary);
+
+                let e_hov = self.hovered_hit == HitId::SettingsForceExit;
+                let e_bg = if e_hov { pal.danger_soft } else { pal.card_bg };
+                let e_bd = if e_hov { pal.danger } else { pal.hairline };
+                let e_fg = if e_hov { pal.danger } else { pal.text_secondary };
+                if let Ok(b) = rt.CreateSolidColorBrush(&e_bg, None) {
+                    rt.FillRoundedRectangle(&rrect(exit_r, RADIUS_KEYCAP), &b);
+                }
+                if let Ok(bd) = rt.CreateSolidColorBrush(&e_bd, None) {
+                    rt.DrawRoundedRectangle(&rrect(exit_r, RADIUS_KEYCAP), &bd, 1.0, None);
+                }
+                self.draw_text(rt, "彻底退出后台", &self.fmt_caption_center, exit_r, e_fg);
             }
         }
 
@@ -2700,11 +2806,40 @@ impl Renderer {
             self.push_hit(hid, btn_r, true);
         }
 
+        // 全局热键行右侧紧邻键帽展示实时生效状态微标（绿点 已生效 / 冰晶蓝 已智能接管 / 琥珀色 未生效）
+        let mut label_right = btn_r.left - 12.0;
+        if !is_rec {
+            if let Some(st) = state.hotkey_states.of(act) {
+                let (dot_col, txt_col, badge_w) = match st {
+                    GlobalHotkeyStatus::Registered => (pal.success, pal.success, 56.0),
+                    GlobalHotkeyStatus::HookFallback => (pal.accent, pal.accent, 80.0),
+                    GlobalHotkeyStatus::Failed => (pal.warning, pal.warning, 56.0),
+                    GlobalHotkeyStatus::Unbound => (pal.text_muted, pal.text_muted, 56.0),
+                };
+                let badge_r = rect(btn_r.left - badge_w - 10.0, row_r.top, btn_r.left - 10.0, row_r.bottom);
+                let cy = (row_r.top + row_r.bottom) * 0.5;
+                if let Ok(db) = rt.CreateSolidColorBrush(&dot_col, None) {
+                    rt.FillEllipse(
+                        &D2D1_ELLIPSE { point: pt(badge_r.left + 4.0, cy), radiusX: 3.2, radiusY: 3.2 },
+                        &db,
+                    );
+                }
+                self.draw_text(
+                    rt,
+                    st.short_label(),
+                    &self.fmt_caption,
+                    rect(badge_r.left + 12.0, badge_r.top, badge_r.right, badge_r.bottom),
+                    txt_col,
+                );
+                label_right = badge_r.left - 8.0;
+            }
+        }
+
         self.draw_text(
             rt,
             act.label(),
             &self.fmt_body,
-            rect(row_r.left, row_r.top, btn_r.left - 12.0, row_r.bottom),
+            rect(row_r.left, row_r.top, label_right, row_r.bottom),
             if is_rec { pal.accent } else { pal.text_primary },
         );
 

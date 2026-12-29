@@ -1,12 +1,15 @@
 //! 系统托盘、单实例互斥锁、全局热键、剪贴板读取、原生保存框与 OLE 文件拖出（DoDragDrop）
 
-use crate::config::{HotkeyAction, HotkeyMap};
+use crate::config::{HotkeyAction, HotkeyMap, KeyBinding};
 use crate::imaging_ops::BgraBuffer;
 use crate::win_ops::extract_embedded_icon;
+use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Instant;
 use windows::Win32::Foundation::{
     DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HGLOBAL, HWND,
-    LPARAM, POINT, S_OK, WPARAM,
+    LPARAM, LRESULT, POINT, S_OK, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
 use windows::Win32::System::Com::{
@@ -24,20 +27,25 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::Dialogs::{
     GetSaveFileNameW, OFN_EXPLORER, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, VK_CONTROL, VK_MENU, VK_SHIFT,
+};
 use windows::Win32::UI::Shell::{
-    DragQueryFileW, HDROP, IShellFolder, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NOTIFYICONDATAW, SHBindToParent, SHParseDisplayName, Shell_NotifyIconW,
+    DragQueryFileW, HDROP, IShellFolder, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO,
+    NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, SHBindToParent,
+    SHParseDisplayName, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, FindWindowW, GetCursorPos, MF_CHECKED,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, SendMessageW, SetForegroundWindow,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_COPYDATA,
-    WM_NULL,
+    AppendMenuW, CallNextHookEx, CreatePopupMenu, DestroyMenu, FindWindowW, GetCursorPos, HHOOK,
+    KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
+    PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetWindowsHookExW,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WM_APP, WM_COPYDATA, WM_KEYDOWN, WM_NULL, WM_SYSKEYDOWN,
 };
 use windows::core::{HRESULT, PCWSTR, PWSTR, implement};
 
 pub const WM_TRAY_ICON: u32 = WM_APP + 30;
+pub const WM_APP_HOTKEY_FALLBACK: u32 = WM_APP + 31;
 pub const HOTKEY_CAPTURE_ID: i32 = 1;
 pub const HOTKEY_SCROLL_ID: i32 = 2;
 pub const SINGLE_INSTANCE_MUTEX: &str = r"Local\DachuiPhotoViewer_SingleInstance_v1";
@@ -99,6 +107,64 @@ impl SingleInstanceGuard {
     }
 }
 
+/// 全局热键实时生效状态（直观展示在设置面板与托盘菜单中）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlobalHotkeyStatus {
+    Unbound,
+    /// Windows 原生 RegisterHotKey 注册成功
+    Registered,
+    /// 原生热键被微信/QQ 等占用，已通过轻量 WH_KEYBOARD_LL 自动接管覆盖
+    HookFallback,
+    /// 未能生效
+    Failed,
+}
+
+impl GlobalHotkeyStatus {
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            GlobalHotkeyStatus::Unbound => "未设置",
+            GlobalHotkeyStatus::Registered => "已生效",
+            GlobalHotkeyStatus::HookFallback => "已智能接管",
+            GlobalHotkeyStatus::Failed => "未生效",
+        }
+    }
+
+    pub const fn is_active(self) -> bool {
+        matches!(self, GlobalHotkeyStatus::Registered | GlobalHotkeyStatus::HookFallback)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlobalHotkeyStates {
+    pub region: GlobalHotkeyStatus,
+    pub scroll: GlobalHotkeyStatus,
+}
+
+impl Default for GlobalHotkeyStates {
+    fn default() -> Self {
+        Self {
+            region: GlobalHotkeyStatus::Registered,
+            scroll: GlobalHotkeyStatus::Registered,
+        }
+    }
+}
+
+impl GlobalHotkeyStates {
+    pub fn of(self, act: HotkeyAction) -> Option<GlobalHotkeyStatus> {
+        match act {
+            HotkeyAction::CaptureRegion => Some(self.region),
+            HotkeyAction::CaptureScroll => Some(self.scroll),
+            _ => None,
+        }
+    }
+}
+
+/// 注册 Explorer 重启广播消息（资源管理器崩溃重启后自动恢复托盘图标）
+pub fn register_taskbar_created_message() -> u32 {
+    let msg_w = wide_z("TaskbarCreated");
+    unsafe { RegisterWindowMessageW(PCWSTR(msg_w.as_ptr())) }
+}
+
 // MARK: - 系统托盘图标与右键极简菜单
 
 pub struct TrayController {
@@ -114,10 +180,14 @@ impl TrayController {
         }
     }
 
-    pub fn install(&mut self, hotkeys: &HotkeyMap) {
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    pub fn install(&mut self, hotkeys: &HotkeyMap) -> bool {
         if self.active {
             self.update_tip(hotkeys);
-            return;
+            return true;
         }
         let mut nid = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -130,10 +200,15 @@ impl TrayController {
         if let Some(ico) = extract_embedded_icon(32) {
             nid.hIcon = ico;
         }
-        let cap = hotkeys.get(HotkeyAction::CaptureRegion).format_label();
-        write_tip(&mut nid.szTip, &format!("大锤看图 · {cap} 截图"));
+        write_wide_buf(&mut nid.szTip, &format_tray_tip(hotkeys));
         let ok = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() };
         self.active = ok;
+        ok
+    }
+
+    pub fn reinstall_after_explorer_restart(&mut self, hotkeys: &HotkeyMap) -> bool {
+        self.active = false;
+        self.install(hotkeys)
     }
 
     pub fn update_tip(&self, hotkeys: &HotkeyMap) {
@@ -147,8 +222,33 @@ impl TrayController {
             uFlags: NIF_TIP,
             ..Default::default()
         };
+        write_wide_buf(&mut nid.szTip, &format_tray_tip(hotkeys));
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+        }
+    }
+
+    /// 进程生命周期内首次隐藏到托盘时，发送克制 Windows 原生系统托盘气泡提示
+    pub fn show_first_hide_balloon(&self, hotkeys: &HotkeyMap) {
+        if !self.active {
+            return;
+        }
         let cap = hotkeys.get(HotkeyAction::CaptureRegion).format_label();
-        write_tip(&mut nid.szTip, &format!("大锤看图 · {cap} 截图"));
+        let body = if hotkeys.get(HotkeyAction::CaptureRegion).is_bound() {
+            format!("点击任务栏右下角托盘图标（或在 ^ 折叠区中）随时找回，按 {cap} 立即截屏")
+        } else {
+            "点击任务栏右下角托盘图标（或在 ^ 折叠区中）随时找回窗口或设置截屏热键".to_string()
+        };
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: 1,
+            uFlags: NIF_INFO,
+            dwInfoFlags: NIIF_INFO | NIIF_NOSOUND,
+            ..Default::default()
+        };
+        write_wide_buf(&mut nid.szInfoTitle, "大锤看图仍在后台运行");
+        write_wide_buf(&mut nid.szInfo, &body);
         unsafe {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
         }
@@ -170,30 +270,43 @@ impl TrayController {
         self.active = false;
     }
 
-    pub fn show_context_menu(&self, hotkeys: &HotkeyMap, autostart: bool) {
+    pub fn show_context_menu(
+        &self,
+        hotkeys: &HotkeyMap,
+        states: GlobalHotkeyStates,
+        autostart: bool,
+    ) {
         unsafe {
             let Ok(hmenu) = CreatePopupMenu() else { return };
             let cap_hk = hotkeys.get(HotkeyAction::CaptureRegion);
             let scr_hk = hotkeys.get(HotkeyAction::CaptureScroll);
+
+            let status_header = wide_z(&format!(
+                "后台运行中 · 截图 {} ({})",
+                cap_hk.format_label(),
+                states.region.short_label()
+            ));
+            let open_label = wide_z("打开大锤看图");
             let cap_label = if cap_hk.is_bound() {
-                wide_z(&format!("开始截图 ({})", cap_hk.format_label()))
+                wide_z(&format!("立即区域截图 ({})", cap_hk.format_label()))
             } else {
-                wide_z("开始截图")
+                wide_z("立即区域截图")
             };
             let scroll_label = if scr_hk.is_bound() {
                 wide_z(&format!("滚动长截图 ({})", scr_hk.format_label()))
             } else {
                 wide_z("滚动长截图")
             };
-            let open_label = wide_z("打开大锤看图");
             let settings_label = wide_z("设置与快捷键…");
             let auto_label = wide_z("开机静默托盘自启");
-            let exit_label = wide_z("退出");
+            let exit_label = wide_z("彻底退出大锤看图");
 
+            let _ = AppendMenuW(hmenu, MF_STRING | MF_GRAYED, 0, PCWSTR(status_header.as_ptr()));
+            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(hmenu, MF_STRING, TRAY_CMD_SHOW_MAIN, PCWSTR(open_label.as_ptr()));
             let _ = AppendMenuW(hmenu, MF_STRING, TRAY_CMD_CAPTURE, PCWSTR(cap_label.as_ptr()));
             let _ = AppendMenuW(hmenu, MF_STRING, TRAY_CMD_SCROLL_CAPTURE, PCWSTR(scroll_label.as_ptr()));
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(hmenu, MF_STRING, TRAY_CMD_SHOW_MAIN, PCWSTR(open_label.as_ptr()));
             let _ = AppendMenuW(hmenu, MF_STRING, TRAY_CMD_OPEN_SETTINGS, PCWSTR(settings_label.as_ptr()));
             let _ = AppendMenuW(
                 hmenu,
@@ -228,26 +341,181 @@ impl Drop for TrayController {
     }
 }
 
-fn write_tip(dst: &mut [u16; 128], text: &str) {
+fn format_tray_tip(hotkeys: &HotkeyMap) -> String {
+    let cap = hotkeys.get(HotkeyAction::CaptureRegion).format_label();
+    let scr = hotkeys.get(HotkeyAction::CaptureScroll).format_label();
+    format!("大锤看图 · 后台运行中（截图 {cap} / 长截图 {scr}）")
+}
+
+fn write_wide_buf<const N: usize>(dst: &mut [u16; N], text: &str) {
     let encoded: Vec<u16> = text.encode_utf16().collect();
-    let n = encoded.len().min(dst.len() - 1);
+    let n = encoded.len().min(N - 1);
     dst[..n].copy_from_slice(&encoded[..n]);
     dst[n] = 0;
 }
 
-// MARK: - 全局截图热键注册（区域截图 + 滚动长截图双热键，被占用时不崩溃并回报状态）
+// MARK: - 双层全局热键引擎（RegisterHotKey 优先 + 微信/QQ 冲突时轻量 WH_KEYBOARD_LL 自动接管）
 
-pub fn register_global_hotkeys(hwnd: HWND, hotkeys: &HotkeyMap) -> (bool, bool) {
+static HOOK_TARGET_HWND: AtomicUsize = AtomicUsize::new(0);
+static HOOK_PAUSED: AtomicBool = AtomicBool::new(false);
+static HOOK_FALLBACK_SLOTS: Mutex<[Option<(i32, KeyBinding)>; 2]> = Mutex::new([None, None]);
+static HOOK_HANDLE: Mutex<isize> = Mutex::new(0);
+static HOOK_LAST_FIRE: Mutex<Option<(i32, Instant)>> = Mutex::new(None);
+
+/// 纯函数：判断一次低级键盘事件是否命中被接管的全局热键（供单元测试直接验证）
+pub fn match_ll_keyboard_event(
+    msg: u32,
+    vk: u16,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    paused: bool,
+    slots: &[Option<(i32, KeyBinding)>],
+) -> Option<i32> {
+    if paused || (msg != WM_KEYDOWN && msg != WM_SYSKEYDOWN) {
+        return None;
+    }
+    for slot in slots.iter().flatten() {
+        let (id, kb) = *slot;
+        if kb.matches_input(ctrl, alt, shift, vk) {
+            return Some(id);
+        }
+    }
+    None
+}
+
+fn async_key_down(vk: i32) -> bool {
+    unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
+}
+
+unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 && !HOOK_PAUSED.load(Ordering::Relaxed) {
+        let msg = wparam.0 as u32;
+        if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+            let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+            let vk = kb.vkCode as u16;
+            let alt = (kb.flags.0 & LLKHF_ALTDOWN.0) != 0 || async_key_down(VK_MENU.0 as i32);
+            let ctrl = async_key_down(VK_CONTROL.0 as i32);
+            let shift = async_key_down(VK_SHIFT.0 as i32);
+
+            let matched = {
+                let slots = HOOK_FALLBACK_SLOTS.lock();
+                match_ll_keyboard_event(msg, vk, ctrl, alt, shift, false, &*slots)
+            };
+            if let Some(hotkey_id) = matched {
+                // 250ms 防连击去抖（长按不重复弹多个截屏覆层）
+                let should_fire = {
+                    let mut last = HOOK_LAST_FIRE.lock();
+                    let now = Instant::now();
+                    let dup = last
+                        .map(|(lid, ts)| lid == hotkey_id && now.duration_since(ts).as_millis() < 250)
+                        .unwrap_or(false);
+                    if !dup {
+                        *last = Some((hotkey_id, now));
+                    }
+                    !dup
+                };
+                if should_fire {
+                    let hwnd_raw = HOOK_TARGET_HWND.load(Ordering::Relaxed);
+                    if hwnd_raw != 0 {
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(HWND(hwnd_raw as *mut _)),
+                                WM_APP_HOTKEY_FALLBACK,
+                                WPARAM(hotkey_id as usize),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                }
+                // 拦截消费该按键，避免被冲突的微信/QQ 同时拉起第二个截图窗
+                return LRESULT(1);
+            }
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+fn uninstall_ll_keyboard_hook() {
+    let mut h = HOOK_HANDLE.lock();
+    if *h != 0 {
+        unsafe {
+            let _ = UnhookWindowsHookEx(HHOOK(*h as *mut _));
+        }
+        *h = 0;
+    }
+    *HOOK_FALLBACK_SLOTS.lock() = [None, None];
+}
+
+fn ensure_ll_keyboard_hook(hwnd: HWND) -> bool {
+    HOOK_TARGET_HWND.store(hwnd.0 as usize, Ordering::Relaxed);
+    let mut h = HOOK_HANDLE.lock();
+    if *h != 0 {
+        return true;
+    }
+    match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), None, 0) } {
+        Ok(hh) if !hh.0.is_null() => {
+            *h = hh.0 as isize;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// 录制新快捷键期间暂停低级键盘钩子拦截，防止自己截胡录制输入
+pub fn set_ll_hook_paused(paused: bool) {
+    HOOK_PAUSED.store(paused, Ordering::Relaxed);
+}
+
+pub fn register_global_hotkeys(hwnd: HWND, hotkeys: &HotkeyMap) -> GlobalHotkeyStates {
     unregister_global_hotkeys(hwnd);
-    let region_ok = match hotkeys.get(HotkeyAction::CaptureRegion).win32_mods_and_vk() {
-        Some((mods, vk)) => unsafe { RegisterHotKey(Some(hwnd), HOTKEY_CAPTURE_ID, mods, vk).is_ok() },
-        None => true,
+    HOOK_PAUSED.store(false, Ordering::Relaxed);
+
+    let mut fallback_slots: [Option<(i32, KeyBinding)>; 2] = [None, None];
+    let mut need_hook = false;
+
+    let reg_kb = hotkeys.get(HotkeyAction::CaptureRegion);
+    let mut region_st = if let Some((mods, vk)) = reg_kb.win32_mods_and_vk() {
+        if unsafe { RegisterHotKey(Some(hwnd), HOTKEY_CAPTURE_ID, mods, vk).is_ok() } {
+            GlobalHotkeyStatus::Registered
+        } else {
+            fallback_slots[0] = Some((HOTKEY_CAPTURE_ID, reg_kb));
+            need_hook = true;
+            GlobalHotkeyStatus::Failed
+        }
+    } else {
+        GlobalHotkeyStatus::Unbound
     };
-    let scroll_ok = match hotkeys.get(HotkeyAction::CaptureScroll).win32_mods_and_vk() {
-        Some((mods, vk)) => unsafe { RegisterHotKey(Some(hwnd), HOTKEY_SCROLL_ID, mods, vk).is_ok() },
-        None => true,
+
+    let scr_kb = hotkeys.get(HotkeyAction::CaptureScroll);
+    let mut scroll_st = if let Some((mods, vk)) = scr_kb.win32_mods_and_vk() {
+        if unsafe { RegisterHotKey(Some(hwnd), HOTKEY_SCROLL_ID, mods, vk).is_ok() } {
+            GlobalHotkeyStatus::Registered
+        } else {
+            fallback_slots[1] = Some((HOTKEY_SCROLL_ID, scr_kb));
+            need_hook = true;
+            GlobalHotkeyStatus::Failed
+        }
+    } else {
+        GlobalHotkeyStatus::Unbound
     };
-    (region_ok, scroll_ok)
+
+    if need_hook {
+        *HOOK_FALLBACK_SLOTS.lock() = fallback_slots;
+        if ensure_ll_keyboard_hook(hwnd) {
+            if fallback_slots[0].is_some() {
+                region_st = GlobalHotkeyStatus::HookFallback;
+            }
+            if fallback_slots[1].is_some() {
+                scroll_st = GlobalHotkeyStatus::HookFallback;
+            }
+        }
+    }
+
+    GlobalHotkeyStates {
+        region: region_st,
+        scroll: scroll_st,
+    }
 }
 
 pub fn unregister_global_hotkeys(hwnd: HWND) {
@@ -255,6 +523,7 @@ pub fn unregister_global_hotkeys(hwnd: HWND) {
         let _ = UnregisterHotKey(Some(hwnd), HOTKEY_CAPTURE_ID);
         let _ = UnregisterHotKey(Some(hwnd), HOTKEY_SCROLL_ID);
     }
+    uninstall_ll_keyboard_hook();
 }
 
 // MARK: - 原生剪贴板读取（Ctrl+V 粘贴即看：支持 CF_HDROP 文件与 CF_DIB / CF_DIBV5 位图）
@@ -481,5 +750,57 @@ pub fn start_ole_file_drag(hwnd: HWND, file_path: &Path) -> bool {
         };
         CoTaskMemFree(Some(pidl_abs as *const _));
         ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ll_keyboard_hook_matches_alt_a_and_respects_recording_pause() {
+        let alt_a = KeyBinding::new(false, true, false, b'A' as u16);
+        let alt_s = KeyBinding::new(false, true, false, b'S' as u16);
+        let slots = [
+            Some((HOTKEY_CAPTURE_ID, alt_a)),
+            Some((HOTKEY_SCROLL_ID, alt_s)),
+        ];
+
+        // 正常按下 Alt+A（WM_SYSKEYDOWN）命中区域截图接管
+        assert_eq!(
+            match_ll_keyboard_event(WM_SYSKEYDOWN, b'A' as u16, false, true, false, false, &slots),
+            Some(HOTKEY_CAPTURE_ID)
+        );
+        // 正常按下 Alt+S 命中滚动长截图接管
+        assert_eq!(
+            match_ll_keyboard_event(WM_SYSKEYDOWN, b'S' as u16, false, true, false, false, &slots),
+            Some(HOTKEY_SCROLL_ID)
+        );
+        // 单独按 A 或 Ctrl+Alt+A 绝不误触发
+        assert_eq!(
+            match_ll_keyboard_event(WM_KEYDOWN, b'A' as u16, false, false, false, false, &slots),
+            None
+        );
+        assert_eq!(
+            match_ll_keyboard_event(WM_SYSKEYDOWN, b'A' as u16, true, true, false, false, &slots),
+            None
+        );
+        // 录制新快捷键暂停态必须放行，绝不截胡
+        assert_eq!(
+            match_ll_keyboard_event(WM_SYSKEYDOWN, b'A' as u16, false, true, false, true, &slots),
+            None
+        );
+    }
+
+    #[test]
+    fn global_hotkey_status_labels_and_active_flags() {
+        assert_eq!(GlobalHotkeyStatus::Registered.short_label(), "已生效");
+        assert!(GlobalHotkeyStatus::Registered.is_active());
+        assert_eq!(GlobalHotkeyStatus::HookFallback.short_label(), "已智能接管");
+        assert!(GlobalHotkeyStatus::HookFallback.is_active());
+        assert_eq!(GlobalHotkeyStatus::Failed.short_label(), "未生效");
+        assert!(!GlobalHotkeyStatus::Failed.is_active());
+        assert_eq!(GlobalHotkeyStatus::Unbound.short_label(), "未设置");
+        assert!(!GlobalHotkeyStatus::Unbound.is_active());
     }
 }
