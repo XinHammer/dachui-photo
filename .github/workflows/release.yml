@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (e.g. 1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows x64 Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Resolve release version
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $ver = "${{ inputs.version }}".TrimStart("v")
+            $tag = "v$ver"
+          } else {
+            $tag = "${{ github.ref_name }}"
+            $ver = $tag.TrimStart("v")
+          }
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Build dual-track release artifacts
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File .\package-release.ps1 -Version "${{ steps.meta.outputs.version }}"
+
+      - name: Verify SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $relDir = "dist/release/v${{ steps.meta.outputs.version }}"
+          Get-Content "$relDir/SHA256SUMS.txt" | ForEach-Object {
+            $parts = $_ -split '\s+', 2
+            $expected = $parts[0].Trim().ToLowerInvariant()
+            $file = Join-Path $relDir $parts[1].Trim()
+            $actual = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) {
+              throw "SHA256 mismatch for $file (expected $expected, got $actual)"
+            }
+            Write-Host "Verified OK: $($parts[1].Trim()) -> $actual"
+          }
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "大锤看图 ${{ steps.meta.outputs.tag }}"
+          generate_release_notes: true
+          files: |
+            dist/release/v${{ steps.meta.outputs.version }}/DachuiPhotoViewer-Setup-v${{ steps.meta.outputs.version }}-win64.exe
+            dist/release/v${{ steps.meta.outputs.version }}/DachuiPhotoViewer-Portable-v${{ steps.meta.outputs.version }}-win64.zip
+            dist/release/v${{ steps.meta.outputs.version }}/SHA256SUMS.txt

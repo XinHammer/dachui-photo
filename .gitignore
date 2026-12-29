@@ -1,0 +1,30 @@
+# Rust build outputs
+/target
+**/*.rs.bk
+
+# Distribution & installer artifacts
+/dist
+*.exe
+*.msi
+*.zip
+*.7z
+*.pdb
+*.lnk
+
+# Logs & temporary files
+*.log
+*.tmp
+tmp/
+.temp/
+
+# Editors & IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS metadata
+Thumbs.db
+Desktop.ini
+.DS_Store

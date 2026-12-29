@@ -1,0 +1,117 @@
+THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
+============================================
+
+Dachui Photo Viewer (大锤看图) incorporates open-source Rust crates listed in
+Cargo.lock (55 external crates in total). Every direct and transitive dependency
+is licensed under a permissive, MIT-compatible license (0 GPL / AGPL / LGPL /
+proprietary dependencies).
+
+================================================================================
+1. Non-MIT Permissive & Conjunction-Licensed Dependencies
+================================================================================
+
+The following crates are used under non-MIT or compound permissive licenses
+whose attribution / notice requirements are reproduced below:
+
+--------------------------------------------------------------------------------
+moxcms 0.8.2
+License: BSD-3-Clause OR Apache-2.0
+Repository: https://github.com/awxkee/moxcms
+Copyright (c) Radzivon Bartoshyk. All rights reserved.
+
+--------------------------------------------------------------------------------
+pxfm 0.2.5
+License: BSD-3-Clause OR Apache-2.0
+Repository: https://github.com/awxkee/pxfm
+Copyright (c) Radzivon Bartoshyk. All rights reserved.
+
+--------------------------------------------------------------------------------
+zlib-rs 0.6.10
+License: Zlib
+Repository: https://github.com/trifectatechfoundation/zlib-rs
+Copyright (c) 2024 Trifecta Tech Foundation
+
+This software is provided 'as-is', without any express or implied warranty.
+In no event will the authors be held liable for any damages arising from the
+use of this software.
+
+--------------------------------------------------------------------------------
+unicode-ident 1.0.27
+License: (MIT OR Apache-2.0) AND Unicode-3.0
+Repository: https://github.com/dtolnay/unicode-ident
+Includes Unicode data files governed by the Unicode License v3 (Unicode-3.0):
+Copyright (c) 1991-2025 Unicode, Inc. All rights reserved.
+Distributed under the Terms of Use in https://www.unicode.org/copyright.html.
+
+================================================================================
+2. Multi-Licensed Permissive Dependencies (MIT-Compatible Options)
+================================================================================
+
+BSD-2-Clause OR Apache-2.0 OR MIT:
+  - zerocopy 0.8.66 (Copyright 2019-2023 The Fuchsia Authors)
+  - zerocopy-derive 0.8.66 (Copyright 2019-2023 The Fuchsia Authors)
+
+0BSD OR MIT OR Apache-2.0:
+  - adler2 2.0.1 (Copyright (c) Jonas Schievink)
+
+Unlicense OR MIT:
+  - byteorder-lite 0.1.0 (Copyright (c) 2015 Andrew Gallant / image-rs contributors)
+
+MIT OR Apache-2.0 OR Zlib / Zlib OR Apache-2.0 OR MIT:
+  - bytemuck 1.25.2 (Copyright (c) 2019 Daniel "Lokathor" Gee)
+  - miniz_oxide 0.8.9 (Copyright 2013-2014 RAD Game Tools and Valve Software; Rich Geldreich and Tenacious Software LLC)
+  - miniz_oxide 0.9.1 (Copyright 2013-2014 RAD Game Tools and Valve Software; Rich Geldreich and Tenacious Software LLC)
+  - zune-core 0.5.6 (Copyright (c) zune-image developers)
+  - zune-jpeg 0.5.19 (Copyright (c) zune-image developers)
+
+MIT OR Apache-2.0 / Apache-2.0 OR MIT:
+  - adler32furious 0.1.2 (Copyright 2026 adler32furious contributors)
+  - autocfg 1.5.2 (Copyright (c) 2018 Josh Stone)
+  - bitflags 2.13.2 (Copyright (c) 2014 The Rust Project Developers)
+  - cfg-if 1.0.5 (Copyright (c) 2014 Alex Crichton)
+  - crc32fast 1.5.6 (Copyright (c) 2018 Sam Rijs, Alex Crichton and contributors)
+  - fdeflate 0.3.7 (image-rs contributors)
+  - flate2 1.2.0 (Copyright (c) 2014-2026 Alex Crichton)
+  - gif 0.14.2 (Copyright (c) 2015 nwin / image-rs contributors)
+  - half 2.7.1 (half-rs contributors)
+  - image 0.25.10 (image-rs contributors)
+  - image-webp 0.2.5 (image-rs contributors)
+  - libc 0.2.192 (Copyright (c) The Rust Project Developers)
+  - lock_api 0.4.14 (Copyright (c) 2016 The Rust Project Developers)
+  - num-traits 0.2.19 (Copyright (c) 2014 The Rust Project Developers)
+  - parking_lot 0.12.5 (Copyright (c) 2016 The Rust Project Developers)
+  - parking_lot_core 0.9.12 (Copyright (c) 2016 The Rust Project Developers)
+  - png 0.18.1 (Copyright (c) 2015 nwin / image-rs contributors)
+  - proc-macro2 1.0.113 (David Tolnay and contributors)
+  - quick-error 2.0.1 (Copyright (c) 2015 The quick-error Developers)
+  - quote 1.0.47 (David Tolnay and contributors)
+  - scopeguard 1.2.0 (Copyright (c) 2016-2019 Ulrik Sverdrup and scopeguard developers)
+  - sirocco 0.4.3 (Copyright 2016 Eric Biggers / sirocco contributors)
+  - smallvec 1.16.7 (Copyright (c) 2018 The Servo Project Developers)
+  - syn 2.0.119 (David Tolnay and contributors)
+  - weezl 0.1.12 (Copyright (c) HeroicKatora 2020)
+  - windows 0.62.2 (Copyright (c) Microsoft Corporation)
+  - windows-collections 0.3.2 (Copyright (c) Microsoft Corporation)
+  - windows-core 0.62.2 (Copyright (c) Microsoft Corporation)
+  - windows-future 0.3.2 (Copyright (c) Microsoft Corporation)
+  - windows-implement 0.60.2 (Copyright (c) Microsoft Corporation)
+  - windows-interface 0.59.3 (Copyright (c) Microsoft Corporation)
+  - windows-link 0.2.1 (Copyright (c) Microsoft Corporation)
+  - windows-numerics 0.3.1 (Copyright (c) Microsoft Corporation)
+  - windows-result 0.4.1 (Copyright (c) Microsoft Corporation)
+  - windows-strings 0.5.1 (Copyright (c) Microsoft Corporation)
+  - windows-threading 0.2.1 (Copyright (c) Microsoft Corporation)
+
+================================================================================
+3. Pure MIT-Licensed Dependencies
+================================================================================
+
+  - color_quant 1.1.0
+  - crunchy 0.2.4
+  - fax 0.2.7
+  - redox_syscall 0.5.18
+  - simd-adler32 0.3.10
+  - tiff 0.11.3
+
+Full license texts for each dependency are available in their respective
+upstream repositories and crates.io packages.
