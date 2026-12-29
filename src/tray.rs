@@ -1,6 +1,6 @@
 //! 系统托盘、单实例互斥锁、全局热键、剪贴板读取、原生保存框与 OLE 文件拖出（DoDragDrop）
 
-use crate::config::HotkeyPreset;
+use crate::config::{HotkeyAction, HotkeyMap};
 use crate::imaging_ops::BgraBuffer;
 use crate::win_ops::extract_embedded_icon;
 use std::path::{Path, PathBuf};
@@ -39,6 +39,7 @@ use windows::core::{HRESULT, PCWSTR, PWSTR, implement};
 
 pub const WM_TRAY_ICON: u32 = WM_APP + 30;
 pub const HOTKEY_CAPTURE_ID: i32 = 1;
+pub const HOTKEY_SCROLL_ID: i32 = 2;
 pub const SINGLE_INSTANCE_MUTEX: &str = r"Local\DachuiPhotoViewer_SingleInstance_v1";
 pub const COPYDATA_OPEN_PATH: usize = 0x4443_5056; // "DCPV"
 
@@ -46,7 +47,7 @@ pub const TRAY_CMD_CAPTURE: usize = 9001;
 pub const TRAY_CMD_SCROLL_CAPTURE: usize = 9002;
 pub const TRAY_CMD_SHOW_MAIN: usize = 9003;
 pub const TRAY_CMD_TOGGLE_AUTOSTART: usize = 9004;
-pub const TRAY_CMD_CYCLE_HOTKEY: usize = 9005;
+pub const TRAY_CMD_OPEN_SETTINGS: usize = 9005;
 pub const TRAY_CMD_EXIT: usize = 9006;
 
 const CF_DIB_U32: u32 = 8;
@@ -113,9 +114,9 @@ impl TrayController {
         }
     }
 
-    pub fn install(&mut self, hotkey: HotkeyPreset) {
+    pub fn install(&mut self, hotkeys: &HotkeyMap) {
         if self.active {
-            self.update_tip(hotkey);
+            self.update_tip(hotkeys);
             return;
         }
         let mut nid = NOTIFYICONDATAW {
@@ -129,12 +130,13 @@ impl TrayController {
         if let Some(ico) = extract_embedded_icon(32) {
             nid.hIcon = ico;
         }
-        write_tip(&mut nid.szTip, &format!("大锤看图 · {} 截图", hotkey.as_str()));
+        let cap = hotkeys.get(HotkeyAction::CaptureRegion).format_label();
+        write_tip(&mut nid.szTip, &format!("大锤看图 · {cap} 截图"));
         let ok = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() };
         self.active = ok;
     }
 
-    pub fn update_tip(&self, hotkey: HotkeyPreset) {
+    pub fn update_tip(&self, hotkeys: &HotkeyMap) {
         if !self.active {
             return;
         }
@@ -145,7 +147,8 @@ impl TrayController {
             uFlags: NIF_TIP,
             ..Default::default()
         };
-        write_tip(&mut nid.szTip, &format!("大锤看图 · {} 截图", hotkey.as_str()));
+        let cap = hotkeys.get(HotkeyAction::CaptureRegion).format_label();
+        write_tip(&mut nid.szTip, &format!("大锤看图 · {cap} 截图"));
         unsafe {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
         }
@@ -167,31 +170,37 @@ impl TrayController {
         self.active = false;
     }
 
-    pub fn show_context_menu(&self, hotkey: HotkeyPreset, autostart: bool) {
+    pub fn show_context_menu(&self, hotkeys: &HotkeyMap, autostart: bool) {
         unsafe {
             let Ok(hmenu) = CreatePopupMenu() else { return };
-            let cap_label = wide_z(&format!("开始截图 ({})", hotkey.as_str()));
-            let scroll_label = wide_z("滚动长截图");
+            let cap_hk = hotkeys.get(HotkeyAction::CaptureRegion);
+            let scr_hk = hotkeys.get(HotkeyAction::CaptureScroll);
+            let cap_label = if cap_hk.is_bound() {
+                wide_z(&format!("开始截图 ({})", cap_hk.format_label()))
+            } else {
+                wide_z("开始截图")
+            };
+            let scroll_label = if scr_hk.is_bound() {
+                wide_z(&format!("滚动长截图 ({})", scr_hk.format_label()))
+            } else {
+                wide_z("滚动长截图")
+            };
             let open_label = wide_z("打开大锤看图");
+            let settings_label = wide_z("设置与快捷键…");
             let auto_label = wide_z("开机静默托盘自启");
-            let hk_label = wide_z(&format!(
-                "切换截图热键 ({} → {})",
-                hotkey.as_str(),
-                hotkey.cycle().as_str()
-            ));
             let exit_label = wide_z("退出");
 
             let _ = AppendMenuW(hmenu, MF_STRING, TRAY_CMD_CAPTURE, PCWSTR(cap_label.as_ptr()));
             let _ = AppendMenuW(hmenu, MF_STRING, TRAY_CMD_SCROLL_CAPTURE, PCWSTR(scroll_label.as_ptr()));
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(hmenu, MF_STRING, TRAY_CMD_SHOW_MAIN, PCWSTR(open_label.as_ptr()));
+            let _ = AppendMenuW(hmenu, MF_STRING, TRAY_CMD_OPEN_SETTINGS, PCWSTR(settings_label.as_ptr()));
             let _ = AppendMenuW(
                 hmenu,
                 MF_STRING | if autostart { MF_CHECKED } else { MF_UNCHECKED },
                 TRAY_CMD_TOGGLE_AUTOSTART,
                 PCWSTR(auto_label.as_ptr()),
             );
-            let _ = AppendMenuW(hmenu, MF_STRING, TRAY_CMD_CYCLE_HOTKEY, PCWSTR(hk_label.as_ptr()));
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(hmenu, MF_STRING, TRAY_CMD_EXIT, PCWSTR(exit_label.as_ptr()));
 
@@ -226,19 +235,25 @@ fn write_tip(dst: &mut [u16; 128], text: &str) {
     dst[n] = 0;
 }
 
-// MARK: - 全局截图热键注册（被占用时不崩溃，温和反馈）
+// MARK: - 全局截图热键注册（区域截图 + 滚动长截图双热键，被占用时不崩溃并回报状态）
 
-pub fn register_capture_hotkey(hwnd: HWND, preset: HotkeyPreset) -> bool {
-    unsafe {
-        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_CAPTURE_ID);
-        let (mods, vk) = preset.win32_mods_and_vk();
-        RegisterHotKey(Some(hwnd), HOTKEY_CAPTURE_ID, mods, vk).is_ok()
-    }
+pub fn register_global_hotkeys(hwnd: HWND, hotkeys: &HotkeyMap) -> (bool, bool) {
+    unregister_global_hotkeys(hwnd);
+    let region_ok = match hotkeys.get(HotkeyAction::CaptureRegion).win32_mods_and_vk() {
+        Some((mods, vk)) => unsafe { RegisterHotKey(Some(hwnd), HOTKEY_CAPTURE_ID, mods, vk).is_ok() },
+        None => true,
+    };
+    let scroll_ok = match hotkeys.get(HotkeyAction::CaptureScroll).win32_mods_and_vk() {
+        Some((mods, vk)) => unsafe { RegisterHotKey(Some(hwnd), HOTKEY_SCROLL_ID, mods, vk).is_ok() },
+        None => true,
+    };
+    (region_ok, scroll_ok)
 }
 
-pub fn unregister_capture_hotkey(hwnd: HWND) {
+pub fn unregister_global_hotkeys(hwnd: HWND) {
     unsafe {
         let _ = UnregisterHotKey(Some(hwnd), HOTKEY_CAPTURE_ID);
+        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_SCROLL_ID);
     }
 }
 

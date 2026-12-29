@@ -778,7 +778,7 @@ impl SetupApp {
                 cb1_r,
                 self.autostart,
                 self.hovered == HitBtn::CheckAutostart && interactive_checks,
-                "开机静默常驻托盘，随时 F1 截屏",
+                "开机静默常驻托盘，随时 Alt+A 截屏",
             );
             self.draw_checkbox(
                 &rt,

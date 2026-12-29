@@ -7,7 +7,7 @@
 //! - `I` 键无级调宽 EXIF 抽屉、`E` 键吸色、`P` 键无框图钉置顶、`Ctrl+K` 0ms 命令面板
 //! - 1 秒静止自动淡出隐身 UI + Tab 键盘焦点导航
 
-use crate::config::{AppConfig, BeautifyPreset, HotkeyPreset};
+use crate::config::{AppConfig, BeautifyPreset, HotkeyAction};
 use crate::ocr::OcrResult;
 use crate::theme::{EXIF_DRAWER_DEFAULT_W, EXIF_DRAWER_MAX_W, EXIF_DRAWER_MIN_W, ThemeMode};
 use std::collections::{HashMap, HashSet};
@@ -50,7 +50,7 @@ pub enum CommandId {
     CompressUnder1Mb,
     BuildCollageCopy,
     ExportSinglePdf,
-    CycleCaptureHotkey,
+    OpenSettings,
     ToggleAutostart,
 }
 
@@ -66,11 +66,32 @@ pub struct CommandItem {
 
 pub const ALL_COMMANDS: &[CommandItem] = &[
     CommandItem {
+        id: CommandId::StartCapture,
+        title: "开始区域截图与标注",
+        subtitle: "多屏磁吸选区、6 件套矢量标注、截即贴图与取色",
+        shortcut: "Alt+A",
+        keywords: "capture screenshot snip jietu biaozhu 截图 截屏 标注 磁吸 alt jt jp",
+    },
+    CommandItem {
         id: CommandId::ToggleArena,
         title: "擂台双图同步对比",
         subtitle: "锁定当前图守擂，左右缩放平移 100% 同步",
         shortcut: "C",
         keywords: "compare arena leitai duibi 擂台 双图 对比 挑图 c lt db",
+    },
+    CommandItem {
+        id: CommandId::RunOcr,
+        title: "离线 OCR 识字（划字复制）",
+        subtitle: "调用 Windows 11 原生离线引擎识别中英文并框选复制",
+        shortcut: "O",
+        keywords: "ocr text shizi tizi wenzi 识字 提字 文字 提取 离线 o sz tz",
+    },
+    CommandItem {
+        id: CommandId::ToggleBeautify,
+        title: "高颜值汇报套壳（CleanShot 风格）",
+        subtitle: "自动圆角、柔和接触影与 3 套大锤纯净留白背景",
+        shortcut: "B",
+        keywords: "beautify frame mockup taoke meihua huibao 套壳 美化 汇报 阴影 圆角 b tk mh",
     },
     CommandItem {
         id: CommandId::ToggleExif,
@@ -80,18 +101,25 @@ pub const ALL_COMMANDS: &[CommandItem] = &[
         keywords: "exif info meta 信息 参数 抽屉 拍摄 i xx cs",
     },
     CommandItem {
-        id: CommandId::ToggleEyedropper,
-        title: "吸色取色准星",
-        subtitle: "点击像素直接复制 #RRGGBB 色号",
-        shortcut: "E",
-        keywords: "eyedropper color picker xise quse 吸色 取色 色值 颜色 e xs qs",
-    },
-    CommandItem {
         id: CommandId::TogglePin,
         title: "桌面图钉置顶模式",
         subtitle: "切换无框始终置顶浮窗，支持滚轮缩放与透明度调节",
         shortcut: "P",
         keywords: "pin topmost tuding zhiding 图钉 置顶 无框 浮窗 p td zd",
+    },
+    CommandItem {
+        id: CommandId::OpenSettings,
+        title: "设置与快捷键自定义",
+        subtitle: "按键直录修改全部截图与看图快捷键、主题、滚轮与托盘自启",
+        shortcut: "Ctrl+,",
+        keywords: "settings hotkey shortcut keybind config shezhi kuaijiejian rejian gaijian 设置 快捷键 热键 改键 配置 sz kj rj",
+    },
+    CommandItem {
+        id: CommandId::ToggleEyedropper,
+        title: "吸色取色准星",
+        subtitle: "点击像素直接复制 #RRGGBB 色号",
+        shortcut: "E",
+        keywords: "eyedropper color picker xise quse 吸色 取色 色值 颜色 e xs qs",
     },
     CommandItem {
         id: CommandId::CopyImage,
@@ -178,32 +206,11 @@ pub const ALL_COMMANDS: &[CommandItem] = &[
         keywords: "wheel scroll gunlun 滚轮 缩放 切图 w gl",
     },
     CommandItem {
-        id: CommandId::StartCapture,
-        title: "开始区域截图与标注",
-        subtitle: "多屏磁吸选区、6 件套矢量标注、截即贴图与取色",
-        shortcut: "F1",
-        keywords: "capture screenshot snip jietu biaozhu 截图 截屏 标注 磁吸 f1 jt jp",
-    },
-    CommandItem {
         id: CommandId::StartScrollCapture,
         title: "滚动长截图（自动拼接）",
         subtitle: "锁定区域滚轮捕捉，自动去重无缝拼接长图",
-        shortcut: "",
+        shortcut: "Alt+S",
         keywords: "scroll long capture changjietu gundong 长截图 滚动 拼接 cjt gd",
-    },
-    CommandItem {
-        id: CommandId::RunOcr,
-        title: "离线 OCR 识字（划字复制）",
-        subtitle: "调用 Windows 11 原生离线引擎识别中英文并框选复制",
-        shortcut: "O",
-        keywords: "ocr text shizi tizi wenzi 识字 提字 文字 提取 离线 o sz tz",
-    },
-    CommandItem {
-        id: CommandId::ToggleBeautify,
-        title: "高颜值汇报套壳（CleanShot 风格）",
-        subtitle: "自动圆角、柔和接触影与 3 套大锤纯净留白背景",
-        shortcut: "B",
-        keywords: "beautify frame mockup taoke meihua huibao 套壳 美化 汇报 阴影 圆角 b tk mh",
     },
     CommandItem {
         id: CommandId::PasteClipboard,
@@ -239,13 +246,6 @@ pub const ALL_COMMANDS: &[CommandItem] = &[
         subtitle: "自适应画面比例导出 PDF 1.4，直接插入论文与汇报",
         shortcut: "",
         keywords: "pdf export daochu lunwen 导出 论文 汇报 pdf dc",
-    },
-    CommandItem {
-        id: CommandId::CycleCaptureHotkey,
-        title: "切换全局截图热键（F1 / Alt+A / Ctrl+Shift+A）",
-        subtitle: "若默认热键被占用可一键顺切并持久化保存",
-        shortcut: "",
-        keywords: "hotkey shortcut rejian kuaijiejian 热键 快捷键 f1 alt rj",
     },
     CommandItem {
         id: CommandId::ToggleAutostart,
@@ -393,6 +393,33 @@ pub struct OcrOverlayState {
     pub selected_text: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    Hotkeys,
+    General,
+}
+
+#[derive(Debug, Clone)]
+pub struct SettingsState {
+    pub open: bool,
+    pub tab: SettingsTab,
+    pub recording: Option<HotkeyAction>,
+    pub scroll: f32,
+    pub status_msg: Option<(String, bool)>,
+}
+
+impl Default for SettingsState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            tab: SettingsTab::Hotkeys,
+            recording: None,
+            scroll: 0.0,
+            status_msg: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BeautifyState {
     pub active: bool,
@@ -448,6 +475,9 @@ pub struct AppState {
     // Ctrl+K 命令面板
     pub palette: PaletteState,
 
+    // Ctrl+, 极简设置与快捷键自定义面板
+    pub settings: SettingsState,
+
     // 右键菜单
     pub context_menu: ContextMenuState,
 
@@ -487,6 +517,11 @@ impl AppState {
         let cfg = AppConfig::load();
         let theme = cfg.theme;
         let bp = cfg.beautify_preset;
+        let wheel_mode = if cfg.wheel_navigate {
+            WheelMode::Navigate
+        } else {
+            WheelMode::Zoom
+        };
         Self {
             config: cfg,
             theme,
@@ -501,7 +536,7 @@ impl AppState {
             zoom: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
-            wheel_mode: WheelMode::Zoom,
+            wheel_mode,
             arena_active: false,
             arena_defender: 0,
             arena_challenger: 0,
@@ -512,6 +547,7 @@ impl AppState {
             pin_opacity: 255,
             eyedropper: EyedropperState::default(),
             palette: PaletteState::default(),
+            settings: SettingsState::default(),
             context_menu: ContextMenuState::default(),
             toast: None,
             last_pointer_activity: Instant::now(),
@@ -532,8 +568,37 @@ impl AppState {
         }
     }
 
-    pub fn capture_hotkey(&self) -> HotkeyPreset {
-        self.config.capture_hotkey
+    /// 根据当前用户自定义快捷键实时返回命令面板/右键菜单展示的键帽文本
+    pub fn shortcut_for_command(&self, id: CommandId, fallback: &str) -> String {
+        let mapped = match id {
+            CommandId::StartCapture => Some(HotkeyAction::CaptureRegion),
+            CommandId::StartScrollCapture => Some(HotkeyAction::CaptureScroll),
+            CommandId::ToggleArena => Some(HotkeyAction::ToggleArena),
+            CommandId::RunOcr => Some(HotkeyAction::RunOcr),
+            CommandId::ToggleBeautify => Some(HotkeyAction::ToggleBeautify),
+            CommandId::TogglePin => Some(HotkeyAction::TogglePin),
+            CommandId::ToggleEyedropper => Some(HotkeyAction::ToggleEyedropper),
+            CommandId::ToggleExif => Some(HotkeyAction::ToggleExif),
+            CommandId::ToggleFavorite => Some(HotkeyAction::ToggleFavorite),
+            CommandId::RotateCw => Some(HotkeyAction::RotateCw),
+            CommandId::DeleteCurrent => Some(HotkeyAction::DeleteCurrent),
+            CommandId::ToggleTheme => Some(HotkeyAction::ToggleTheme),
+            _ => None,
+        };
+        if let Some(act) = mapped {
+            let kb = self.config.hotkeys.get(act);
+            if kb.is_bound() {
+                kb.format_label()
+            } else {
+                String::new()
+            }
+        } else {
+            fallback.to_string()
+        }
+    }
+
+    pub fn scroll_settings(&mut self, delta_y: f32, max_scroll: f32) {
+        self.settings.scroll = (self.settings.scroll + delta_y).clamp(0.0, max_scroll.max(0.0));
     }
 
     pub fn current_path(&self) -> Option<&PathBuf> {
@@ -1121,6 +1186,11 @@ mod tests {
             ("拼图", CommandId::BuildCollageCopy),
             ("pdf", CommandId::ExportSinglePdf),
             ("长截图", CommandId::StartScrollCapture),
+            ("设置", CommandId::OpenSettings),
+            ("快捷键", CommandId::OpenSettings),
+            ("热键", CommandId::OpenSettings),
+            ("settings", CommandId::OpenSettings),
+            ("hotkey", CommandId::OpenSettings),
         ] {
             p.query = q.to_string();
             assert!(
@@ -1128,6 +1198,32 @@ mod tests {
                 "expected {expected:?} match for {q}"
             );
         }
+    }
+
+    #[test]
+    fn settings_live_shortcut_sync_and_scroll_clamp() {
+        let mut st = AppState::new();
+        st.config.hotkeys.reset_defaults();
+        assert_eq!(st.shortcut_for_command(CommandId::StartCapture, "F1"), "Alt+A");
+        assert_eq!(st.shortcut_for_command(CommandId::StartScrollCapture, ""), "Alt+S");
+
+        // 修改快捷键后，命令面板展示应实时同步更新
+        st.config
+            .hotkeys
+            .set_checked(
+                HotkeyAction::ToggleArena,
+                crate::config::KeyBinding::parse("Ctrl+Shift+C").unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            st.shortcut_for_command(CommandId::ToggleArena, "C"),
+            "Ctrl+Shift+C"
+        );
+
+        st.scroll_settings(999.0, 180.0);
+        assert_eq!(st.settings.scroll, 180.0);
+        st.scroll_settings(-500.0, 180.0);
+        assert_eq!(st.settings.scroll, 0.0);
     }
 
     #[test]

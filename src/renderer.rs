@@ -7,10 +7,10 @@
 //! - 100% 纯单色线性矢量图标（1.5–1.75px 圆头描边）
 //! - 字体底线 >= 12px，等宽数值 tabular-nums，图片原画保持锐利 0px 直角
 
-use crate::config::BeautifyPreset;
+use crate::config::{BeautifyPreset, HotkeyAction};
 use crate::engine::{CacheEntry, DecodedImage, ImageEngine};
 use crate::exif::ImageMeta;
-use crate::state::{AppState, CommandId};
+use crate::state::{AppState, CommandId, SettingsTab, WheelMode};
 use crate::theme::{
     CAPTION_BTN_WIDTH, CAPTION_RESERVED_RIGHT, COMMAND_PALETTE_WIDTH, FOCUS_RING_WIDTH,
     FONT_BODY_DIP, FONT_HERO_DIP, FONT_MIN_DIP, FONT_SECTION_DIP, FONT_TITLE_DIP, Palette,
@@ -60,6 +60,7 @@ pub enum HitId {
     CaptionClose,
     TitleThemeBtn,
     TitleExifBtn,
+    TitleSettingsBtn,
     TitlePaletteBtn,
     ExifResizeGrip,
     ExifCloseBtn,
@@ -94,6 +95,19 @@ pub enum HitId {
     BeautifyCopy,
     BeautifySave,
     BeautifyClose,
+    SettingsBackdrop,
+    SettingsClose,
+    SettingsTabHotkeys,
+    SettingsTabGeneral,
+    SettingsHotkeyBtn(HotkeyAction),
+    SettingsResetHotkeys,
+    SettingsToggleAutostart,
+    SettingsThemeDark,
+    SettingsThemeLight,
+    SettingsWheelZoom,
+    SettingsWheelNav,
+    SettingsBeautify(BeautifyPreset),
+    SettingsOpenDefaultApps,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -760,6 +774,11 @@ impl Renderer {
                 self.draw_command_palette(&rt, &pal, state, w, h);
             }
 
+            // 9.5 Ctrl+, / 顶栏齿轮 / 托盘 极简设置与全快捷键自定义浮层
+            if state.settings.open {
+                self.draw_settings_panel(&rt, &pal, state, w, h);
+            }
+
             // 10. 2px 主题色 Tab 键盘焦点环
             if let Some(fidx) = state.focused_button {
                 let focusables = self.focusable_hits();
@@ -867,13 +886,21 @@ impl Renderer {
         // 右侧轻量操作按钮区（位于预留 152px 安全区以左）
         let mut cursor_right = w - CAPTION_RESERVED_RIGHT - 4.0;
 
+        // 齿轮设置按钮（随处可进，0 图空态同样可点击，720px Snap 零溢出）
+        let settings_btn = rect(cursor_right - 32.0, 5.0, cursor_right, 35.0);
+        self.push_hit(HitId::TitleSettingsBtn, settings_btn, true);
+        self.draw_icon_button(rt, pal, settings_btn, HitId::TitleSettingsBtn, state.settings.open, |s, r, col| {
+            s.icon_settings(rt, r, col);
+        });
+        cursor_right -= 36.0;
+
         // EXIF 抽屉开关按钮
         let exif_btn = rect(cursor_right - 32.0, 5.0, cursor_right, 35.0);
         self.push_hit(HitId::TitleExifBtn, exif_btn, true);
         self.draw_icon_button(rt, pal, exif_btn, HitId::TitleExifBtn, state.exif_open, |s, r, col| {
             s.icon_info(rt, r, col);
         });
-        cursor_right -= 38.0;
+        cursor_right -= 36.0;
 
         // 深浅色切换按钮
         let theme_btn = rect(cursor_right - 32.0, 5.0, cursor_right, 35.0);
@@ -2086,10 +2113,11 @@ impl Renderer {
                     }
                 }
 
-                // 快捷键帽（无快捷键的命令不画空键帽，保持清爽零冗余）
+                // 快捷键帽（实时同步用户在设置里修改后的自定义快捷键）
+                let live_shortcut = state.shortcut_for_command(cmd.id, cmd.shortcut);
                 let text_l = row_r.left + 14.0;
-                let text_r = if !cmd.shortcut.is_empty() {
-                    let kbd_w = (cmd.shortcut.len() as f32 * 8.2 + 16.0).clamp(32.0, 126.0);
+                let text_r = if !live_shortcut.is_empty() {
+                    let kbd_w = (live_shortcut.len() as f32 * 8.2 + 16.0).clamp(32.0, 126.0);
                     let kbd_r = rect(row_r.right - kbd_w - 8.0, row_r.top + 10.0, row_r.right - 8.0, row_r.bottom - 10.0);
                     if let Ok(b) = rt.CreateSolidColorBrush(&pal.subtle_bg, None) {
                         rt.FillRoundedRectangle(&rrect(kbd_r, RADIUS_KEYCAP), &b);
@@ -2097,7 +2125,7 @@ impl Renderer {
                     if let Ok(bd) = rt.CreateSolidColorBrush(&pal.hairline, None) {
                         rt.DrawRoundedRectangle(&rrect(kbd_r, RADIUS_KEYCAP), &bd, 1.0, None);
                     }
-                    self.draw_text_tabular(rt, cmd.shortcut, &self.fmt_mono_center, kbd_r, pal.text_secondary);
+                    self.draw_text_tabular(rt, &live_shortcut, &self.fmt_mono_center, kbd_r, pal.text_secondary);
                     kbd_r.left - 10.0
                 } else {
                     row_r.right - 14.0
@@ -2318,15 +2346,456 @@ impl Renderer {
                 }
             }
             let fg = if act.danger { pal.danger } else { pal.text_primary };
+            let live_sc = state.shortcut_for_command(act.id, act.shortcut);
             self.draw_text(rt, act.label, &self.fmt_body, rect(rr.left + 12.0, rr.top, rr.right - 74.0, rr.bottom), fg);
             self.draw_text_tabular(
                 rt,
-                act.shortcut,
+                &live_sc,
                 &self.fmt_mono_right,
                 rect(rr.right - 84.0, rr.top, rr.right - 10.0, rr.bottom),
                 if act.danger { pal.danger } else { pal.text_muted },
             );
             y += row_h;
+        }
+    }
+
+    // MARK: - 极简设置与全快捷键自定义浮层（Ctrl+, / 顶栏齿轮 / 托盘菜单）
+
+    pub fn settings_panel_geometry(w: f32, h: f32) -> (D2D_RECT_F, f32, f32) {
+        let pw = (w - 40.0).clamp(360.0, 588.0);
+        let ph = (h - 56.0).clamp(360.0, 640.0);
+        let x = (w - pw) * 0.5;
+        let y = ((h - ph) * 0.5).max(TITLEBAR_HEIGHT + 8.0);
+        let box_r = rect(x, y, x + pw, y + ph);
+        let body_h = (ph - 52.0 - 50.0).max(160.0);
+        // 2 组标题 + 12 行热键内容总高度（1280×800@125% 一屏完整呈现全部 12 项且底部留白充裕，小窗自动支持滚轮滚动）
+        let content_h = 10.0 + 20.0 + 2.0 * 34.0 + 14.0 + 20.0 + 10.0 * 32.0 + 14.0;
+        let max_scroll = (content_h - body_h).max(0.0);
+        (box_r, body_h, max_scroll)
+    }
+
+    unsafe fn draw_settings_panel(
+        &mut self,
+        rt: &ID2D1HwndRenderTarget,
+        pal: &Palette,
+        state: &AppState,
+        w: f32,
+        h: f32,
+    ) {
+        // 半透明压暗遮罩（点击面板外区域关闭设置）
+        if let Ok(scrim) = rt.CreateSolidColorBrush(&pal.modal_scrim, None) {
+            rt.FillRectangle(&rect(0.0, TITLEBAR_HEIGHT, w, h), &scrim);
+        }
+        self.push_hit(HitId::SettingsBackdrop, rect(0.0, TITLEBAR_HEIGHT, w, h), false);
+
+        let (box_r, body_h, max_scroll) = Self::settings_panel_geometry(w, h);
+        // 面板内点击不触发背景关闭
+        self.push_hit(HitId::None, box_r, false);
+
+        // 实底浮层（深色 #191919 / 浅色高不透明纯白，12px 利落圆角，1px 细描边）
+        if let Ok(bg) = rt.CreateSolidColorBrush(&pal.card_bg, None) {
+            rt.FillRoundedRectangle(&rrect(box_r, RADIUS_WINDOW), &bg);
+        }
+        if let Ok(bd) = rt.CreateSolidColorBrush(&pal.border_strong, None) {
+            rt.DrawRoundedRectangle(&rrect(box_r, RADIUS_WINDOW), &bd, 1.0, None);
+        }
+
+        // 1. 顶部标题栏（52px）：左「设置」+ 中右两枚分段标签「快捷键 / 常规」+ 右「✕」
+        let header_h = 52.0;
+        let footer_h = 50.0;
+        let pad_x = 22.0;
+
+        self.draw_text(
+            rt,
+            "设置",
+            &self.fmt_section,
+            rect(box_r.left + pad_x, box_r.top, box_r.left + 110.0, box_r.top + header_h),
+            pal.text_primary,
+        );
+
+        // 顶部两枚克制分段标签
+        let seg_w = 152.0;
+        let seg_h = 30.0;
+        let seg_r = rect(
+            box_r.right - 56.0 - seg_w,
+            box_r.top + (header_h - seg_h) * 0.5,
+            box_r.right - 56.0,
+            box_r.top + (header_h + seg_h) * 0.5,
+        );
+        if let Ok(b) = rt.CreateSolidColorBrush(&pal.subtle_bg, None) {
+            rt.FillRoundedRectangle(&rrect(seg_r, RADIUS_BUTTON), &b);
+        }
+        if let Ok(bd) = rt.CreateSolidColorBrush(&pal.hairline, None) {
+            rt.DrawRoundedRectangle(&rrect(seg_r, RADIUS_BUTTON), &bd, 1.0, None);
+        }
+        let tab_w = (seg_w - 4.0) * 0.5;
+        let t_hk = rect(seg_r.left + 2.0, seg_r.top + 2.0, seg_r.left + 2.0 + tab_w, seg_r.bottom - 2.0);
+        let t_gn = rect(t_hk.right, seg_r.top + 2.0, seg_r.right - 2.0, seg_r.bottom - 2.0);
+        self.push_hit(HitId::SettingsTabHotkeys, t_hk, true);
+        self.push_hit(HitId::SettingsTabGeneral, t_gn, true);
+        for (tab, tr, label, hid) in [
+            (SettingsTab::Hotkeys, t_hk, "快捷键", HitId::SettingsTabHotkeys),
+            (SettingsTab::General, t_gn, "常规", HitId::SettingsTabGeneral),
+        ] {
+            let active = state.settings.tab == tab;
+            let hov = self.hovered_hit == hid;
+            if active {
+                if let Ok(b) = rt.CreateSolidColorBrush(&pal.primary_btn_bg, None) {
+                    rt.FillRoundedRectangle(&rrect(tr, RADIUS_KEYCAP), &b);
+                }
+            } else if hov {
+                if let Ok(b) = rt.CreateSolidColorBrush(&pal.hover_overlay, None) {
+                    rt.FillRoundedRectangle(&rrect(tr, RADIUS_KEYCAP), &b);
+                }
+            }
+            self.draw_text(
+                rt,
+                label,
+                &self.fmt_caption_center,
+                tr,
+                if active { pal.on_accent } else { pal.text_secondary },
+            );
+        }
+
+        // 右上角关闭 ✕
+        let cls_r = rect(box_r.right - 44.0, box_r.top + 11.0, box_r.right - 12.0, box_r.top + 43.0);
+        self.push_hit(HitId::SettingsClose, cls_r, true);
+        self.draw_icon_button(rt, pal, cls_r, HitId::SettingsClose, false, |s, ir, col| {
+            s.icon_close(rt, ir, col);
+        });
+
+        self.draw_divider(rt, pal, box_r.left, box_r.right, box_r.top + header_h);
+
+        // 2. 主体内容区（带裁剪与平滑滚轮支持）
+        let body_top = box_r.top + header_h;
+        let body_bot = box_r.bottom - footer_h;
+        rt.PushAxisAlignedClip(&rect(box_r.left, body_top, box_r.right, body_bot), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+        let inner_l = box_r.left + pad_x;
+        let inner_r = box_r.right - pad_x;
+
+        match state.settings.tab {
+            SettingsTab::Hotkeys => {
+                let scroll = state.settings.scroll.clamp(0.0, max_scroll);
+                let mut y = body_top + 10.0 - scroll;
+
+                // 分区 1：全局热键
+                self.draw_text(
+                    rt,
+                    "全局热键 · 任意软件内即时生效",
+                    &self.fmt_caption,
+                    rect(inner_l, y, inner_r, y + 18.0),
+                    pal.accent,
+                );
+                y += 20.0;
+
+                for &act in HotkeyAction::GLOBAL {
+                    y = self.draw_settings_hotkey_row(rt, pal, state, inner_l, inner_r, y, 34.0, act, body_top, body_bot);
+                }
+
+                y += 5.0;
+                self.draw_divider(rt, pal, inner_l, inner_r, y);
+                y += 9.0;
+
+                // 分区 2：看图与工作流
+                self.draw_text(
+                    rt,
+                    "看图与工作流 · 实时同步命令面板与右键菜单",
+                    &self.fmt_caption,
+                    rect(inner_l, y, inner_r, y + 18.0),
+                    pal.accent,
+                );
+                y += 20.0;
+
+                for &act in HotkeyAction::VIEWER {
+                    y = self.draw_settings_hotkey_row(rt, pal, state, inner_l, inner_r, y, 32.0, act, body_top, body_bot);
+                }
+
+                // 轻细滚动指示条（仅内容溢出时展示）
+                if max_scroll > 1.0 {
+                    let track_t = body_top + 8.0;
+                    let track_h = (body_h - 16.0).max(40.0);
+                    let thumb_h = (track_h * (body_h / (body_h + max_scroll))).clamp(28.0, track_h);
+                    let thumb_y = track_t + (track_h - thumb_h) * (scroll / max_scroll);
+                    let tr = rect(box_r.right - 7.0, thumb_y, box_r.right - 3.5, thumb_y + thumb_h);
+                    if let Ok(sb) = rt.CreateSolidColorBrush(&pal.border_strong, None) {
+                        rt.FillRoundedRectangle(&rrect(tr, 2.0), &sb);
+                    }
+                }
+            }
+            SettingsTab::General => {
+                let mut y = body_top + 16.0;
+
+                // 1. 开机静默常驻托盘
+                let r1 = rect(inner_l, y, inner_r, y + 54.0);
+                self.draw_text(rt, "开机静默常驻托盘", &self.fmt_body_bold, rect(r1.left, r1.top + 6.0, r1.right - 70.0, r1.top + 26.0), pal.text_primary);
+                let cap_str = state.config.hotkeys.get(HotkeyAction::CaptureRegion).format_label();
+                self.draw_text(
+                    rt,
+                    &format!("开机后台极轻常驻，随时按下 {cap_str} 截屏"),
+                    &self.fmt_caption,
+                    rect(r1.left, r1.top + 28.0, r1.right - 70.0, r1.top + 46.0),
+                    pal.text_secondary,
+                );
+                let sw_r = rect(r1.right - 44.0, r1.top + 15.0, r1.right, r1.top + 39.0);
+                self.push_hit(HitId::SettingsToggleAutostart, sw_r, true);
+                self.draw_toggle_switch(rt, pal, sw_r, state.config.autostart, self.hovered_hit == HitId::SettingsToggleAutostart);
+                y += 58.0;
+                self.draw_divider(rt, pal, inner_l, inner_r, y);
+                y += 14.0;
+
+                // 2. 外观主题
+                self.draw_text(rt, "外观主题", &self.fmt_body_bold, rect(inner_l, y, inner_l + 160.0, y + 32.0), pal.text_primary);
+                let th_r = rect(inner_r - 200.0, y, inner_r, y + 32.0);
+                self.draw_seg_pair(
+                    rt,
+                    pal,
+                    th_r,
+                    ("柔和深炭色", HitId::SettingsThemeDark, state.theme.is_dark()),
+                    ("冰晶浅色", HitId::SettingsThemeLight, !state.theme.is_dark()),
+                );
+                y += 46.0;
+                self.draw_divider(rt, pal, inner_l, inner_r, y);
+                y += 14.0;
+
+                // 3. 鼠标滚轮行为
+                self.draw_text(rt, "鼠标滚轮行为", &self.fmt_body_bold, rect(inner_l, y, inner_l + 160.0, y + 32.0), pal.text_primary);
+                let wh_r = rect(inner_r - 200.0, y, inner_r, y + 32.0);
+                self.draw_seg_pair(
+                    rt,
+                    pal,
+                    wh_r,
+                    ("缩放画面", HitId::SettingsWheelZoom, state.wheel_mode == WheelMode::Zoom),
+                    ("切换图片", HitId::SettingsWheelNav, state.wheel_mode == WheelMode::Navigate),
+                );
+                y += 46.0;
+                self.draw_divider(rt, pal, inner_l, inner_r, y);
+                y += 14.0;
+
+                // 4. 汇报套壳默认背景
+                self.draw_text(rt, "汇报套壳默认背景", &self.fmt_body_bold, rect(inner_l, y, inner_l + 170.0, y + 32.0), pal.text_primary);
+                let presets = [BeautifyPreset::IceBlue, BeautifyPreset::SoftGray, BeautifyPreset::PorcelainWhite];
+                let seg3_r = rect(inner_r - 246.0, y, inner_r, y + 32.0);
+                if let Ok(b) = rt.CreateSolidColorBrush(&pal.subtle_bg, None) {
+                    rt.FillRoundedRectangle(&rrect(seg3_r, RADIUS_BUTTON), &b);
+                }
+                if let Ok(bd) = rt.CreateSolidColorBrush(&pal.hairline, None) {
+                    rt.DrawRoundedRectangle(&rrect(seg3_r, RADIUS_BUTTON), &bd, 1.0, None);
+                }
+                let bw = (seg3_r.right - seg3_r.left - 4.0) / 3.0;
+                for (i, pr) in presets.iter().enumerate() {
+                    let br = rect(seg3_r.left + 2.0 + i as f32 * bw, seg3_r.top + 2.0, seg3_r.left + 2.0 + (i + 1) as f32 * bw, seg3_r.bottom - 2.0);
+                    let hid = HitId::SettingsBeautify(*pr);
+                    self.push_hit(hid, br, true);
+                    let active = state.config.beautify_preset == *pr;
+                    let hov = self.hovered_hit == hid;
+                    if active {
+                        if let Ok(b) = rt.CreateSolidColorBrush(&pal.primary_btn_bg, None) {
+                            rt.FillRoundedRectangle(&rrect(br, RADIUS_KEYCAP), &b);
+                        }
+                    } else if hov {
+                        if let Ok(b) = rt.CreateSolidColorBrush(&pal.hover_overlay, None) {
+                            rt.FillRoundedRectangle(&rrect(br, RADIUS_KEYCAP), &b);
+                        }
+                    }
+                    self.draw_text(rt, pr.label(), &self.fmt_caption_center, br, if active { pal.on_accent } else { pal.text_secondary });
+                }
+                y += 46.0;
+                self.draw_divider(rt, pal, inner_l, inner_r, y);
+                y += 16.0;
+
+                // 5. Windows 默认应用设置直达按钮
+                self.draw_text(rt, "Windows 默认看图应用", &self.fmt_body_bold, rect(inner_l, y, inner_l + 200.0, y + 20.0), pal.text_primary);
+                self.draw_text(rt, "注册全部图片关联与右键菜单并直达系统设置", &self.fmt_caption, rect(inner_l, y + 22.0, inner_r - 196.0, y + 40.0), pal.text_secondary);
+                let def_btn = rect(inner_r - 188.0, y + 4.0, inner_r, y + 36.0);
+                self.push_hit(HitId::SettingsOpenDefaultApps, def_btn, true);
+                let d_bg = if self.hovered_hit == HitId::SettingsOpenDefaultApps {
+                    pal.primary_btn_hover
+                } else {
+                    pal.primary_btn_bg
+                };
+                if let Ok(b) = rt.CreateSolidColorBrush(&d_bg, None) {
+                    rt.FillRoundedRectangle(&rrect(def_btn, RADIUS_BUTTON), &b);
+                }
+                self.draw_text(rt, "打开 Windows 默认应用设置", &self.fmt_caption_center, def_btn, pal.on_accent);
+            }
+        }
+
+        rt.PopAxisAlignedClip();
+
+        // 3. 底栏（52px）：状态反馈 + 克制「恢复默认快捷键」按钮
+        self.draw_divider(rt, pal, box_r.left, box_r.right, body_bot);
+        let reset_r = rect(inner_r - 122.0, body_bot + 10.0, inner_r, box_r.bottom - 10.0);
+        self.push_hit(HitId::SettingsResetHotkeys, reset_r, true);
+        let r_bg = if self.hovered_hit == HitId::SettingsResetHotkeys {
+            pal.subtle_hover
+        } else {
+            pal.subtle_bg
+        };
+        if let Ok(b) = rt.CreateSolidColorBrush(&r_bg, None) {
+            rt.FillRoundedRectangle(&rrect(reset_r, RADIUS_BUTTON), &b);
+        }
+        if let Ok(bd) = rt.CreateSolidColorBrush(&pal.hairline, None) {
+            rt.DrawRoundedRectangle(&rrect(reset_r, RADIUS_BUTTON), &bd, 1.0, None);
+        }
+        self.draw_text(rt, "恢复默认快捷键", &self.fmt_caption_center, reset_r, pal.text_primary);
+
+        let (foot_txt, foot_col) = if state.settings.recording.is_some() {
+            ("直接按下新按键或组合键 · Esc 取消 · Backspace 清除".to_string(), pal.accent)
+        } else if let Some((msg, is_err)) = &state.settings.status_msg {
+            (msg.clone(), if *is_err { pal.danger } else { pal.accent })
+        } else {
+            ("所有更改即时生效并自动保存 · 点击任意键帽即可改键".to_string(), pal.text_muted)
+        };
+        self.draw_text(
+            rt,
+            &foot_txt,
+            &self.fmt_caption,
+            rect(inner_l, body_bot, reset_r.left - 12.0, box_r.bottom),
+            foot_col,
+        );
+    }
+
+    unsafe fn draw_settings_hotkey_row(
+        &mut self,
+        rt: &ID2D1HwndRenderTarget,
+        pal: &Palette,
+        state: &AppState,
+        inner_l: f32,
+        inner_r: f32,
+        y: f32,
+        row_h: f32,
+        act: HotkeyAction,
+        clip_top: f32,
+        clip_bot: f32,
+    ) -> f32 {
+        let row_r = rect(inner_l, y, inner_r, y + row_h);
+        let is_rec = state.settings.recording == Some(act);
+        let hid = HitId::SettingsHotkeyBtn(act);
+        let is_hov = self.hovered_hit == hid;
+
+        if is_rec || is_hov {
+            let bg = if is_rec { pal.accent_soft } else { pal.hover_overlay };
+            if let Ok(b) = rt.CreateSolidColorBrush(&bg, None) {
+                rt.FillRoundedRectangle(&rrect(rect(row_r.left - 6.0, row_r.top + 2.0, row_r.right + 6.0, row_r.bottom - 2.0), RADIUS_BUTTON), &b);
+            }
+        }
+
+        let kb = state.config.hotkeys.get(act);
+        let btn_text = if is_rec {
+            "按下新按键…".to_string()
+        } else {
+            kb.format_label()
+        };
+        let btn_w = if is_rec {
+            116.0
+        } else {
+            (btn_text.chars().count() as f32 * 8.4 + 24.0).clamp(52.0, 146.0)
+        };
+        let btn_h = (row_h - 7.0).clamp(24.0, 28.0);
+        let btn_r = rect(row_r.right - btn_w, row_r.top + (row_h - btn_h) * 0.5, row_r.right, row_r.bottom - (row_h - btn_h) * 0.5);
+
+        // 仅在可视裁剪区内注册可点击热区，避免滚出顶/底部的行拦截点击
+        if btn_r.bottom > clip_top && btn_r.top < clip_bot {
+            self.push_hit(hid, btn_r, true);
+        }
+
+        self.draw_text(
+            rt,
+            act.label(),
+            &self.fmt_body,
+            rect(row_r.left, row_r.top, btn_r.left - 12.0, row_r.bottom),
+            if is_rec { pal.accent } else { pal.text_primary },
+        );
+
+        let (kb_bg, kb_bd, kb_fg) = if is_rec {
+            (pal.primary_btn_bg, pal.accent, pal.on_accent)
+        } else if is_hov {
+            (pal.subtle_hover, pal.accent, pal.text_primary)
+        } else if !kb.is_bound() {
+            (pal.subtle_bg, pal.hairline, pal.text_muted)
+        } else {
+            (pal.subtle_bg, pal.border_strong, pal.text_primary)
+        };
+        if let Ok(b) = rt.CreateSolidColorBrush(&kb_bg, None) {
+            rt.FillRoundedRectangle(&rrect(btn_r, RADIUS_KEYCAP), &b);
+        }
+        if let Ok(bd) = rt.CreateSolidColorBrush(&kb_bd, None) {
+            rt.DrawRoundedRectangle(&rrect(btn_r, RADIUS_KEYCAP), &bd, if is_rec { 1.5 } else { 1.0 }, None);
+        }
+        if is_rec || !kb.is_bound() {
+            self.draw_text(rt, &btn_text, &self.fmt_caption_center, btn_r, kb_fg);
+        } else {
+            self.draw_text_tabular(rt, &btn_text, &self.fmt_mono_center, btn_r, kb_fg);
+        }
+
+        y + row_h
+    }
+
+    unsafe fn draw_toggle_switch(
+        &self,
+        rt: &ID2D1HwndRenderTarget,
+        pal: &Palette,
+        r: D2D_RECT_F,
+        on: bool,
+        hovered: bool,
+    ) {
+        let rad = (r.bottom - r.top) * 0.5;
+        let bg = if on {
+            if hovered { pal.primary_btn_hover } else { pal.primary_btn_bg }
+        } else if hovered {
+            pal.subtle_hover
+        } else {
+            pal.subtle_bg
+        };
+        if let Ok(b) = rt.CreateSolidColorBrush(&bg, None) {
+            rt.FillRoundedRectangle(&rrect(r, rad), &b);
+        }
+        if !on {
+            if let Ok(bd) = rt.CreateSolidColorBrush(&pal.border_strong, None) {
+                rt.DrawRoundedRectangle(&rrect(r, rad), &bd, 1.0, None);
+            }
+        }
+        let cy = (r.top + r.bottom) * 0.5;
+        let knob_r = rad - 3.5;
+        let cx = if on { r.right - rad } else { r.left + rad };
+        let knob_col = if on { pal.on_accent } else { pal.text_secondary };
+        if let Ok(kb) = rt.CreateSolidColorBrush(&knob_col, None) {
+            rt.FillEllipse(&D2D1_ELLIPSE { point: pt(cx, cy), radiusX: knob_r, radiusY: knob_r }, &kb);
+        }
+    }
+
+    unsafe fn draw_seg_pair(
+        &mut self,
+        rt: &ID2D1HwndRenderTarget,
+        pal: &Palette,
+        r: D2D_RECT_F,
+        left: (&str, HitId, bool),
+        right: (&str, HitId, bool),
+    ) {
+        if let Ok(b) = rt.CreateSolidColorBrush(&pal.subtle_bg, None) {
+            rt.FillRoundedRectangle(&rrect(r, RADIUS_BUTTON), &b);
+        }
+        if let Ok(bd) = rt.CreateSolidColorBrush(&pal.hairline, None) {
+            rt.DrawRoundedRectangle(&rrect(r, RADIUS_BUTTON), &bd, 1.0, None);
+        }
+        let hw = (r.right - r.left - 4.0) * 0.5;
+        let lr = rect(r.left + 2.0, r.top + 2.0, r.left + 2.0 + hw, r.bottom - 2.0);
+        let rr = rect(lr.right, r.top + 2.0, r.right - 2.0, r.bottom - 2.0);
+        for (item, br) in [(left, lr), (right, rr)] {
+            let (label, hid, active) = item;
+            self.push_hit(hid, br, true);
+            let hov = self.hovered_hit == hid;
+            if active {
+                if let Ok(b) = rt.CreateSolidColorBrush(&pal.primary_btn_bg, None) {
+                    rt.FillRoundedRectangle(&rrect(br, RADIUS_KEYCAP), &b);
+                }
+            } else if hov {
+                if let Ok(b) = rt.CreateSolidColorBrush(&pal.hover_overlay, None) {
+                    rt.FillRoundedRectangle(&rrect(br, RADIUS_KEYCAP), &b);
+                }
+            }
+            self.draw_text(rt, label, &self.fmt_caption_center, br, if active { pal.on_accent } else { pal.text_secondary });
         }
     }
 
@@ -2612,6 +3081,26 @@ impl Renderer {
         }
     }
 
+    unsafe fn icon_settings(&self, rt: &ID2D1HwndRenderTarget, r: D2D_RECT_F, col: D2D1_COLOR_F) {
+        if let Ok(b) = rt.CreateSolidColorBrush(&col, None) {
+            let cx = (r.left + r.right) * 0.5;
+            let cy = (r.top + r.bottom) * 0.5;
+            // 纯单色线性齿轮（内圆 + 外圈 + 8 齿，1.4px 圆头描边）
+            rt.DrawEllipse(&D2D1_ELLIPSE { point: pt(cx, cy), radiusX: 2.3, radiusY: 2.3 }, &b, 1.4, Some(&self.stroke_15));
+            rt.DrawEllipse(&D2D1_ELLIPSE { point: pt(cx, cy), radiusX: 5.0, radiusY: 5.0 }, &b, 1.4, Some(&self.stroke_15));
+            for i in 0..8 {
+                let ang = i as f32 * std::f32::consts::FRAC_PI_4;
+                rt.DrawLine(
+                    pt(cx + 5.1 * ang.cos(), cy + 5.1 * ang.sin()),
+                    pt(cx + 7.1 * ang.cos(), cy + 7.1 * ang.sin()),
+                    &b,
+                    1.55,
+                    Some(&self.stroke_15),
+                );
+            }
+        }
+    }
+
     unsafe fn icon_close(&self, rt: &ID2D1HwndRenderTarget, r: D2D_RECT_F, col: D2D1_COLOR_F) {
         if let Ok(b) = rt.CreateSolidColorBrush(&col, None) {
             rt.DrawLine(pt(r.left + 2.0, r.top + 2.0), pt(r.right - 2.0, r.bottom - 2.0), &b, 1.5, Some(&self.stroke_15));
@@ -2655,5 +3144,18 @@ mod tests {
         assert!(t.starts_with(r"C:\Users\"));
         assert!(t.contains('…'));
         assert!(t.ends_with("01_harbor_sunset.jpg"));
+    }
+
+    #[test]
+    fn settings_panel_geometry_and_scroll_bounds_valid() {
+        let (r_wide, body_wide, max_wide) = Renderer::settings_panel_geometry(1280.0, 800.0);
+        assert!(r_wide.right - r_wide.left <= 588.0);
+        assert!(r_wide.top >= TITLEBAR_HEIGHT + 8.0);
+        assert!(body_wide >= 360.0);
+        assert_eq!(max_wide, 0.0);
+
+        let (r_small, _, max_small) = Renderer::settings_panel_geometry(720.0, 520.0);
+        assert!(r_small.right <= 720.0);
+        assert!(max_small > 0.0);
     }
 }

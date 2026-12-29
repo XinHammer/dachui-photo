@@ -22,7 +22,7 @@ use capture::{
     CaptureDemoPreset, WM_APP_CAPTURE_TOAST, WM_APP_OPEN_IMAGE_BUF, launch_capture_overlay,
     save_temp_png, spawn_sticky_window,
 };
-use config::{BeautifyPreset, apply_autostart_registry};
+use config::{BeautifyPreset, HotkeyAction, KeyBinding, apply_autostart_registry};
 use engine::{CacheEntry, ImageEngine, is_supported_image_path, scan_directory_sync};
 use exif::format_bytes;
 use imaging_ops::{
@@ -32,16 +32,17 @@ use imaging_ops::{
 use ocr::{OcrResult, recognize_bgra_offline};
 use parking_lot::Mutex;
 use renderer::{CONTEXT_ACTIONS, HitId, Renderer, rect_contains, window_dpi_scale};
-use state::{AppState, CommandId, OcrOverlayState, WheelMode};
+use state::{AppState, CommandId, OcrOverlayState, SettingsTab, WheelMode};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use theme::{TITLEBAR_HEIGHT, ThemeMode};
 use tray::{
-    COPYDATA_OPEN_PATH, ClipboardContent, HOTKEY_CAPTURE_ID, SingleInstanceGuard, TRAY_CMD_CAPTURE,
-    TRAY_CMD_CYCLE_HOTKEY, TRAY_CMD_EXIT, TRAY_CMD_SCROLL_CAPTURE, TRAY_CMD_SHOW_MAIN,
-    TRAY_CMD_TOGGLE_AUTOSTART, TrayController, WM_TRAY_ICON, read_clipboard_image_or_files,
-    register_capture_hotkey, save_file_dialog, start_ole_file_drag, unregister_capture_hotkey,
+    COPYDATA_OPEN_PATH, ClipboardContent, HOTKEY_CAPTURE_ID, HOTKEY_SCROLL_ID, SingleInstanceGuard,
+    TRAY_CMD_CAPTURE, TRAY_CMD_EXIT, TRAY_CMD_OPEN_SETTINGS, TRAY_CMD_SCROLL_CAPTURE,
+    TRAY_CMD_SHOW_MAIN, TRAY_CMD_TOGGLE_AUTOSTART, TrayController, WM_TRAY_ICON,
+    read_clipboard_image_or_files, register_global_hotkeys, save_file_dialog, start_ole_file_drag,
+    unregister_global_hotkeys,
 };
 use win_ops::{
     apply_dwm_attributes, apply_embedded_window_icon, copy_bgra_image_to_clipboard,
@@ -60,8 +61,8 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN,
-    VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -78,9 +79,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_GETMINMAXINFO, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN,
     WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SIZE, WM_TIMER, WM_XBUTTONDOWN, WNDCLASSW, WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-    WS_EX_LAYERED, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_THICKFRAME,
-    WS_VISIBLE,
+    WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONDOWN, WNDCLASSW, WS_CAPTION, WS_CLIPCHILDREN,
+    WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    WS_THICKFRAME, WS_VISIBLE,
 };
 use windows::core::PCWSTR;
 
@@ -117,6 +118,7 @@ struct CliOptions {
     tray_mode: bool,
     isolated: bool,
     // 确定性真机截图自查触发器
+    open_settings: bool,
     demo_capture: bool,
     demo_sticky: bool,
     demo_beautify: bool,
@@ -161,6 +163,7 @@ fn parse_cli() -> CliOptions {
                 }
             }
             "--exif" => opts.open_exif = true,
+            "--settings" => opts.open_settings = true,
             "--palette" => opts.open_palette = true,
             "--palette-query" => {
                 if let Some(v) = args.get(i + 1) {
@@ -267,6 +270,20 @@ fn hiword_i16(v: isize) -> i32 {
 
 fn key_down(vk: i32) -> bool {
     unsafe { (GetKeyState(vk) as u16 & 0x8000) != 0 }
+}
+
+/// 记录最近一次全局热键注册结果，便于托盘运行诊断（卸载时随 %TEMP%\DachuiPhotoViewer 一并清理）
+fn write_hotkey_status_probe(hotkeys: &config::HotkeyMap, res: (bool, bool)) {
+    let dir = std::env::temp_dir().join("DachuiPhotoViewer");
+    let _ = std::fs::create_dir_all(&dir);
+    let line = format!(
+        "region={} (ok={}); scroll={} (ok={})\n",
+        hotkeys.capture_region.format_label(),
+        res.0,
+        hotkeys.capture_scroll.format_label(),
+        res.1
+    );
+    let _ = std::fs::write(dir.join("last_hotkey_status.txt"), line);
 }
 
 impl WindowApp {
@@ -653,22 +670,146 @@ impl WindowApp {
         self.request_paint();
     }
 
-    fn cycle_capture_hotkey(&mut self) {
-        let next = self.state.config.capture_hotkey.cycle();
-        self.state.config.capture_hotkey = next;
-        let _ = self.state.config.save();
-        let ok = register_capture_hotkey(self.hwnd, next);
-        self.tray.update_tip(next);
-        if ok {
-            self.state
-                .show_toast(&format!("全局截图热键已切换为 {}", next.as_str()), false);
-        } else {
-            self.state.show_toast(
-                &format!("热键 {} 已被占用，可继续按 Ctrl+K 切换其他热键", next.as_str()),
-                false,
-            );
+    fn open_settings_panel(&mut self, tab: Option<SettingsTab>) {
+        self.state.palette.open = false;
+        self.state.context_menu.open = false;
+        self.state.settings.open = true;
+        if let Some(t) = tab {
+            self.state.settings.tab = t;
+        }
+        self.state.settings.recording = None;
+        self.state.settings.status_msg = None;
+        self.request_paint();
+    }
+
+    fn close_settings_panel(&mut self) {
+        let was_recording = self.state.settings.recording.take().is_some();
+        self.state.settings.open = false;
+        self.state.settings.status_msg = None;
+        if was_recording {
+            self.sync_global_hotkeys_now();
         }
         self.request_paint();
+    }
+
+    fn sync_global_hotkeys_now(&mut self) -> (bool, bool) {
+        let res = register_global_hotkeys(self.hwnd, &self.state.config.hotkeys);
+        self.tray.update_tip(&self.state.config.hotkeys);
+        write_hotkey_status_probe(&self.state.config.hotkeys, res);
+        res
+    }
+
+    fn begin_recording_hotkey(&mut self, action: HotkeyAction) {
+        if self.state.settings.recording == Some(action) {
+            self.state.settings.recording = None;
+            self.state.settings.status_msg = None;
+            self.sync_global_hotkeys_now();
+            self.request_paint();
+            return;
+        }
+        // 录制全局热键前先临时注销全局钩子，确保按下原热键时能被窗口完整捕获而不是触发截屏
+        if action.is_global() {
+            unregister_global_hotkeys(self.hwnd);
+        }
+        self.state.settings.recording = Some(action);
+        self.state.settings.status_msg = None;
+        self.request_paint();
+    }
+
+    fn apply_recorded_hotkey(&mut self, action: HotkeyAction, binding: KeyBinding) {
+        match self.state.config.hotkeys.set_checked(action, binding) {
+            Err(conflict) => {
+                self.state.settings.status_msg = Some((
+                    format!("该按键已分配给「{}」，请换一个按键", conflict.label()),
+                    true,
+                ));
+                self.request_paint();
+            }
+            Ok(()) => {
+                self.state.settings.recording = None;
+                let _ = self.state.config.save();
+                let label = binding.format_label();
+                if action.is_global() {
+                    let (reg_ok, scr_ok) = self.sync_global_hotkeys_now();
+                    let ok = match action {
+                        HotkeyAction::CaptureRegion => reg_ok,
+                        HotkeyAction::CaptureScroll => scr_ok,
+                        _ => true,
+                    };
+                    if ok {
+                        self.state.settings.status_msg =
+                            Some((format!("已将「{}」设为 {label}（全局即时生效）", action.label()), false));
+                    } else {
+                        self.state.settings.status_msg = Some((
+                            format!("{label} 已被其他程序占用，请点击重新录制"),
+                            true,
+                        ));
+                    }
+                } else {
+                    self.state.settings.status_msg =
+                        Some((format!("已将「{}」设为 {label}", action.label()), false));
+                }
+                self.request_paint();
+            }
+        }
+    }
+
+    fn clear_hotkey_binding(&mut self, action: HotkeyAction) {
+        self.state.config.hotkeys.clear(action);
+        self.state.settings.recording = None;
+        let _ = self.state.config.save();
+        if action.is_global() {
+            self.sync_global_hotkeys_now();
+        }
+        self.state.settings.status_msg =
+            Some((format!("已清除「{}」的快捷键绑定", action.label()), false));
+        self.request_paint();
+    }
+
+    fn reset_all_hotkeys_default(&mut self) {
+        self.state.config.hotkeys.reset_defaults();
+        self.state.settings.recording = None;
+        let _ = self.state.config.save();
+        let (reg_ok, _) = self.sync_global_hotkeys_now();
+        if reg_ok {
+            self.state.settings.status_msg =
+                Some(("已恢复全部默认快捷键（截图 Alt+A · 长截图 Alt+S）".to_string(), false));
+        } else {
+            self.state.settings.status_msg = Some((
+                "已恢复默认，但 Alt+A 已被其他程序占用，可点击改键".to_string(),
+                true,
+            ));
+        }
+        self.request_paint();
+    }
+
+    fn set_theme_mode(&mut self, mode: ThemeMode) {
+        if self.state.theme == mode {
+            return;
+        }
+        self.state.theme = mode;
+        self.state.config.theme = mode;
+        let _ = self.state.config.save();
+        apply_dwm_attributes(self.hwnd, mode.is_dark());
+        self.request_paint();
+    }
+
+    fn set_wheel_mode(&mut self, mode: WheelMode) {
+        self.state.wheel_mode = mode;
+        self.state.config.wheel_navigate = mode == WheelMode::Navigate;
+        let _ = self.state.config.save();
+        self.request_paint();
+    }
+
+    fn set_beautify_preset_config(&mut self, preset: BeautifyPreset) {
+        self.state.config.beautify_preset = preset;
+        self.state.beautify.preset = preset;
+        let _ = self.state.config.save();
+        if self.state.beautify.active {
+            self.refresh_beautify_preview(preset);
+        } else {
+            self.request_paint();
+        }
     }
 
     fn toggle_autostart(&mut self) {
@@ -1055,10 +1196,11 @@ impl WindowApp {
             }
             CommandId::EmptyTrash => self.flush_pending_trash_now(),
             CommandId::ToggleWheelMode => {
-                self.state.wheel_mode = match self.state.wheel_mode {
+                let next = match self.state.wheel_mode {
                     WheelMode::Zoom => WheelMode::Navigate,
                     WheelMode::Navigate => WheelMode::Zoom,
                 };
+                self.set_wheel_mode(next);
                 self.state.show_toast(
                     match self.state.wheel_mode {
                         WheelMode::Zoom => "滚轮模式：以光标为中心缩放",
@@ -1111,7 +1253,10 @@ impl WindowApp {
             CommandId::CompressUnder1Mb => self.compress_under_1mb_export(),
             CommandId::BuildCollageCopy => self.build_collage_and_show(None),
             CommandId::ExportSinglePdf => self.export_current_single_pdf(),
-            CommandId::CycleCaptureHotkey => self.cycle_capture_hotkey(),
+            CommandId::OpenSettings => {
+                self.open_settings_panel(None);
+                return;
+            }
             CommandId::ToggleAutostart => self.toggle_autostart(),
         }
         self.request_paint();
@@ -1131,7 +1276,15 @@ impl WindowApp {
             },
             HitId::TitleThemeBtn => self.execute_command(CommandId::ToggleTheme),
             HitId::TitleExifBtn | HitId::CapsuleExif => self.execute_command(CommandId::ToggleExif),
+            HitId::TitleSettingsBtn => {
+                if self.state.settings.open {
+                    self.close_settings_panel();
+                } else {
+                    self.open_settings_panel(None);
+                }
+            }
             HitId::TitlePaletteBtn => {
+                self.state.settings.open = false;
                 self.state.palette.open = !self.state.palette.open;
                 self.state.palette.query.clear();
                 self.state.palette.selected = 0;
@@ -1233,13 +1386,106 @@ impl WindowApp {
                 self.state.beautify.virtual_path = None;
                 self.request_paint();
             }
+            HitId::SettingsBackdrop | HitId::SettingsClose => self.close_settings_panel(),
+            HitId::SettingsTabHotkeys => {
+                self.state.settings.tab = SettingsTab::Hotkeys;
+                self.state.settings.recording = None;
+                self.request_paint();
+            }
+            HitId::SettingsTabGeneral => {
+                if self.state.settings.recording.take().is_some() {
+                    self.sync_global_hotkeys_now();
+                }
+                self.state.settings.tab = SettingsTab::General;
+                self.request_paint();
+            }
+            HitId::SettingsHotkeyBtn(act) => self.begin_recording_hotkey(act),
+            HitId::SettingsResetHotkeys => self.reset_all_hotkeys_default(),
+            HitId::SettingsToggleAutostart => self.toggle_autostart(),
+            HitId::SettingsThemeDark => self.set_theme_mode(ThemeMode::Dark),
+            HitId::SettingsThemeLight => self.set_theme_mode(ThemeMode::Light),
+            HitId::SettingsWheelZoom => self.set_wheel_mode(WheelMode::Zoom),
+            HitId::SettingsWheelNav => self.set_wheel_mode(WheelMode::Navigate),
+            HitId::SettingsBeautify(p) => self.set_beautify_preset_config(p),
+            HitId::SettingsOpenDefaultApps => {
+                let _ = assoc::register_current_exe();
+                let opened = assoc::open_default_apps_settings(self.hwnd);
+                self.state.settings.status_msg = Some((
+                    if opened {
+                        "已打开 Windows 默认应用设置页".to_string()
+                    } else {
+                        "已完成关联注册，请在系统默认应用中选择大锤看图".to_string()
+                    },
+                    false,
+                ));
+                self.request_paint();
+            }
             HitId::None | HitId::ExifResizeGrip => {}
+        }
+    }
+
+    fn execute_hotkey_action(&mut self, act: HotkeyAction) {
+        match act {
+            HotkeyAction::CaptureRegion => self.execute_command(CommandId::StartCapture),
+            HotkeyAction::CaptureScroll => self.execute_command(CommandId::StartScrollCapture),
+            HotkeyAction::ToggleArena => self.execute_command(CommandId::ToggleArena),
+            HotkeyAction::RunOcr => self.execute_command(CommandId::RunOcr),
+            HotkeyAction::ToggleBeautify => {
+                if self.state.beautify.active {
+                    let next = self.state.beautify.preset.cycle();
+                    self.refresh_beautify_preview(next);
+                } else {
+                    self.execute_command(CommandId::ToggleBeautify);
+                }
+            }
+            HotkeyAction::TogglePin => self.execute_command(CommandId::TogglePin),
+            HotkeyAction::ToggleEyedropper => self.execute_command(CommandId::ToggleEyedropper),
+            HotkeyAction::ToggleExif => self.execute_command(CommandId::ToggleExif),
+            HotkeyAction::ToggleFavorite => self.execute_command(CommandId::ToggleFavorite),
+            HotkeyAction::RotateCw => self.execute_command(CommandId::RotateCw),
+            HotkeyAction::DeleteCurrent => self.execute_command(CommandId::DeleteCurrent),
+            HotkeyAction::ToggleTheme => self.execute_command(CommandId::ToggleTheme),
         }
     }
 
     fn handle_key_down(&mut self, vk: u16) {
         let ctrl = key_down(VK_CONTROL.0 as i32);
+        let alt = key_down(VK_MENU.0 as i32);
         let shift = key_down(VK_SHIFT.0 as i32);
+
+        // 1. 设置面板优先拦截按键（支持按键直录、Esc 取消录制、Backspace 清除）
+        if self.state.settings.open {
+            if let Some(rec_act) = self.state.settings.recording {
+                if vk == VK_ESCAPE.0 {
+                    self.state.settings.recording = None;
+                    self.state.settings.status_msg = None;
+                    if rec_act.is_global() {
+                        self.sync_global_hotkeys_now();
+                    }
+                    self.request_paint();
+                    return;
+                }
+                if vk == VK_BACK.0 {
+                    self.clear_hotkey_binding(rec_act);
+                    return;
+                }
+                if KeyBinding::is_modifier_vk(vk) {
+                    return;
+                }
+                if let Some(kb) = KeyBinding::from_recorded(ctrl, alt, shift, vk) {
+                    self.apply_recorded_hotkey(rec_act, kb);
+                } else {
+                    self.state.settings.status_msg =
+                        Some(("暂不支持该特殊键，请按字母 / 数字 / F1-F12 或组合键".to_string(), true));
+                    self.request_paint();
+                }
+                return;
+            }
+            if vk == VK_ESCAPE.0 || (ctrl && vk == 0xBC) {
+                self.close_settings_panel();
+            }
+            return;
+        }
 
         if self.state.palette.open {
             if vk == VK_ESCAPE.0 || (ctrl && vk == b'K' as u16) {
@@ -1280,6 +1526,11 @@ impl WindowApp {
 
         if ctrl {
             match vk {
+                0xBC => {
+                    // Ctrl+, 随处开关极简设置面板
+                    self.open_settings_panel(None);
+                    return;
+                }
                 x if x == b'K' as u16 => {
                     self.state.context_menu.open = false;
                     self.state.palette.open = true;
@@ -1375,6 +1626,13 @@ impl WindowApp {
             return;
         }
 
+        // 优先分发用户在设置中自定义的全部看图/工作流快捷键（支持任意组合键与单键）
+        if let Some(custom_act) = self.state.config.hotkeys.match_viewer_action(ctrl, alt, shift, vk) {
+            self.state.focused_button = None;
+            self.execute_hotkey_action(custom_act);
+            return;
+        }
+
         self.state.focused_button = None;
         match vk {
             x if x == VK_RIGHT.0 || x == VK_NEXT.0 || x == b'D' as u16 => {
@@ -1414,27 +1672,12 @@ impl WindowApp {
                     }
                 }
             }
-            x if x == b'C' as u16 => self.execute_command(CommandId::ToggleArena),
-            x if x == b'I' as u16 => self.execute_command(CommandId::ToggleExif),
-            x if x == b'E' as u16 => self.execute_command(CommandId::ToggleEyedropper),
-            x if x == b'P' as u16 => self.execute_command(CommandId::TogglePin),
-            x if x == b'O' as u16 => self.execute_command(CommandId::RunOcr),
-            x if x == b'B' as u16 => {
-                if self.state.beautify.active {
-                    let next = self.state.beautify.preset.cycle();
-                    self.refresh_beautify_preview(next);
-                } else {
-                    self.execute_command(CommandId::ToggleBeautify);
-                }
-            }
-            x if x == b'X' as u16 || x == VK_DELETE.0 => {
+            x if x == VK_DELETE.0 => {
                 self.execute_command(CommandId::DeleteCurrent);
             }
-            x if x == b'F' as u16 => self.execute_command(CommandId::ToggleFavorite),
-            x if x == b'R' as u16 => {
-                self.execute_command(if shift { CommandId::RotateCcw } else { CommandId::RotateCw });
+            x if x == b'R' as u16 && shift => {
+                self.execute_command(CommandId::RotateCcw);
             }
-            x if x == b'T' as u16 => self.execute_command(CommandId::ToggleTheme),
             x if x == b'W' as u16 => self.execute_command(CommandId::ToggleWheelMode),
             0xDB if self.state.pin_mode => {
                 self.state.adjust_pin_opacity(-26);
@@ -1638,8 +1881,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
 
         WM_HOTKEY => {
-            if wparam.0 as i32 == HOTKEY_CAPTURE_ID {
-                app.execute_command(CommandId::StartCapture);
+            match wparam.0 as i32 {
+                HOTKEY_CAPTURE_ID => app.execute_command(CommandId::StartCapture),
+                HOTKEY_SCROLL_ID => app.execute_command(CommandId::StartScrollCapture),
+                _ => {}
             }
             LRESULT(0)
         }
@@ -1654,7 +1899,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 app.request_paint();
             } else if ev == WM_RBUTTONUP {
                 app.tray
-                    .show_context_menu(app.state.capture_hotkey(), app.state.config.autostart);
+                    .show_context_menu(&app.state.config.hotkeys, app.state.config.autostart);
             }
             LRESULT(0)
         }
@@ -1667,8 +1912,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     let _ = ShowWindow(hwnd, SW_SHOW);
                     let _ = SetForegroundWindow(hwnd);
                 },
+                TRAY_CMD_OPEN_SETTINGS => {
+                    unsafe {
+                        let _ = ShowWindow(hwnd, SW_SHOW);
+                        let _ = SetForegroundWindow(hwnd);
+                    }
+                    app.open_settings_panel(Some(SettingsTab::Hotkeys));
+                }
                 TRAY_CMD_TOGGLE_AUTOSTART => app.toggle_autostart(),
-                TRAY_CMD_CYCLE_HOTKEY => app.cycle_capture_hotkey(),
                 TRAY_CMD_EXIT => {
                     app.force_exit = true;
                     unsafe {
@@ -1887,6 +2138,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 
             let hit = app.renderer.hit_test(x_dip, y_dip);
 
+            if app.state.settings.open {
+                if hit != HitId::None {
+                    app.activate_hit(hit);
+                }
+                return LRESULT(0);
+            }
+
             if app.state.palette.open {
                 if matches!(hit, HitId::PaletteRow(_)) {
                     app.activate_hit(hit);
@@ -2066,6 +2324,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let y_dip = pt.y as f32 / scale;
             app.state.touch_pointer();
 
+            if app.state.settings.open {
+                let (_, _, max_scroll) = Renderer::settings_panel_geometry(
+                    app.renderer.width_dip,
+                    app.renderer.height_dip,
+                );
+                app.state.scroll_settings(-(delta as f32 / 120.0) * 40.0, max_scroll);
+                app.request_paint();
+                return LRESULT(0);
+            }
+
             if app.state.exif_open && x_dip > app.renderer.stage_rects.stage.right {
                 app.state.exif_scroll = (app.state.exif_scroll - (delta as f32 / 120.0) * 36.0).clamp(0.0, 260.0);
                 app.request_paint();
@@ -2133,6 +2401,31 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
 
+        WM_SYSKEYDOWN => {
+            // 捕获 Alt+字母/数字 等组合键用于设置面板直录与自定义 Alt 看图快捷键，抑制系统菜单蜂鸣
+            let vk = wparam.0 as u16;
+            if app.state.settings.open && app.state.settings.recording.is_some() {
+                app.handle_key_down(vk);
+                return LRESULT(0);
+            }
+            if vk != 0x73 {
+                // 保留 Alt+F4 正常关闭窗口
+                let ctrl = key_down(VK_CONTROL.0 as i32);
+                let shift = key_down(VK_SHIFT.0 as i32);
+                if app
+                    .state
+                    .config
+                    .hotkeys
+                    .match_viewer_action(ctrl, true, shift, vk)
+                    .is_some()
+                {
+                    app.handle_key_down(vk);
+                    return LRESULT(0);
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+
         WM_CHAR => {
             if let Some(ch) = char::from_u32(wparam.0 as u32) {
                 app.handle_char(ch);
@@ -2149,7 +2442,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let to_delete = app.state.take_pending_trash();
                 let _ = move_paths_to_recycle_bin(&to_delete);
             }
-            unregister_capture_hotkey(hwnd);
+            unregister_global_hotkeys(hwnd);
             app.tray.remove();
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_ANIM_ID);
@@ -2408,11 +2701,13 @@ fn main() {
     let renderer = Renderer::try_new(hwnd).expect("Direct2D/DirectWrite init failed");
     let mut tray_ctrl = TrayController::new(hwnd);
     if !opts.isolated {
-        tray_ctrl.install(state.capture_hotkey());
-        if !register_capture_hotkey(hwnd, state.capture_hotkey()) && !opts.tray_mode {
-            let hk = state.capture_hotkey().as_str();
+        tray_ctrl.install(&state.config.hotkeys);
+        let reg_res = register_global_hotkeys(hwnd, &state.config.hotkeys);
+        write_hotkey_status_probe(&state.config.hotkeys, reg_res);
+        if !reg_res.0 && !opts.tray_mode {
+            let hk = state.config.hotkeys.capture_region.format_label();
             state.show_toast(
-                &format!("截图热键 {hk} 已被其他软件占用，可在 Ctrl+K 一键切换"),
+                &format!("{hk} 已被其他程序占用，点右上角设置可一键改键"),
                 false,
             );
         }
@@ -2457,6 +2752,10 @@ fn main() {
 
     if opts.open_exif {
         app.state.exif_open = true;
+    }
+    if opts.open_settings {
+        app.state.settings.open = true;
+        app.state.settings.tab = SettingsTab::Hotkeys;
     }
     if opts.open_palette {
         app.state.palette.open = true;
