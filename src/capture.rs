@@ -6,7 +6,7 @@ use crate::annotate::{
     bake_annotations_onto_bgra,
 };
 use crate::config::BeautifyPreset;
-use crate::imaging_ops::{BgraBuffer, ScrollStitcher, beautify_frame};
+use crate::imaging_ops::{BgraBuffer, ScrollStitcher, StitchOutcome, beautify_frame};
 use crate::ocr::{OcrResult, recognize_bgra_offline};
 use crate::theme::{
     FONT_MIN_DIP, Palette, RADIUS_BUTTON, RADIUS_DRAWER, RADIUS_KEYCAP, RADIUS_WINDOW, ThemeMode,
@@ -2312,6 +2312,8 @@ pub enum AutoScrollAction {
     ReachedBottom,
 }
 
+const MAX_CONSECUTIVE_STICKY_STEPS: u8 = 20;
+
 #[derive(Debug, Clone)]
 pub struct AutoScrollController {
     pub active: bool,
@@ -2319,6 +2321,7 @@ pub struct AutoScrollController {
     sent_at_ms: u64,
     stable_ticks: u8,
     empty_steps: u8,
+    consecutive_sticky_steps: u8,
 }
 
 impl Default for AutoScrollController {
@@ -2329,6 +2332,7 @@ impl Default for AutoScrollController {
             sent_at_ms: 0,
             stable_ticks: 0,
             empty_steps: 0,
+            consecutive_sticky_steps: 0,
         }
     }
 }
@@ -2339,12 +2343,14 @@ impl AutoScrollController {
         self.waiting_settle = false;
         self.stable_ticks = 0;
         self.empty_steps = 0;
+        self.consecutive_sticky_steps = 0;
     }
 
     pub fn stop(&mut self) {
         self.active = false;
         self.waiting_settle = false;
         self.stable_ticks = 0;
+        self.consecutive_sticky_steps = 0;
     }
 
     pub fn on_tick(&mut self, now_ms: u64, frame_settled: bool) -> AutoScrollAction {
@@ -2376,22 +2382,40 @@ impl AutoScrollController {
         AutoScrollAction::None
     }
 
-    pub fn on_stitch_result(&mut self, added_rows: u32, reached_limit: bool) -> AutoScrollAction {
+    pub fn on_stitch_outcome(&mut self, outcome: StitchOutcome, reached_limit: bool) -> AutoScrollAction {
         if reached_limit {
             self.stop();
             return AutoScrollAction::None;
         }
-        if added_rows > 0 {
-            self.empty_steps = 0;
-            return AutoScrollAction::None;
+        match outcome {
+            StitchOutcome::Appended(rows) if rows > 0 => {
+                self.empty_steps = 0;
+                self.consecutive_sticky_steps = 0;
+                AutoScrollAction::None
+            }
+            StitchOutcome::StickyInPlaceUpdated => {
+                // Apple / position: sticky 原地随滚动画在推进 -> 不计入触底计数，继续滚！
+                // 设连续 20 步上限护栏防底部无限轮播图/动图死循环
+                self.empty_steps = 0;
+                self.consecutive_sticky_steps = self.consecutive_sticky_steps.saturating_add(1);
+                if self.consecutive_sticky_steps >= MAX_CONSECUTIVE_STICKY_STEPS {
+                    self.stop();
+                    AutoScrollAction::ReachedBottom
+                } else {
+                    AutoScrollAction::None
+                }
+            }
+            StitchOutcome::Appended(_) | StitchOutcome::Unchanged => {
+                self.empty_steps = self.empty_steps.saturating_add(1);
+                // 连续 2 次完整滚轮步进均完全无变化，才判定真正到达页面底部
+                if self.empty_steps >= 2 {
+                    self.stop();
+                    AutoScrollAction::ReachedBottom
+                } else {
+                    AutoScrollAction::None
+                }
+            }
         }
-        self.empty_steps = self.empty_steps.saturating_add(1);
-        // 连续 2 次完整滚轮步进均无新增高度，才判定真正到达页面底部
-        if self.empty_steps >= 2 {
-            self.stop();
-            return AutoScrollAction::ReachedBottom;
-        }
-        AutoScrollAction::None
     }
 }
 
@@ -2959,26 +2983,35 @@ impl ScrollCaptureState {
         }
     }
 
-    fn apply_stitched_frame(&mut self, frame: &BgraBuffer) -> (u32, bool) {
+    fn apply_stitched_frame(&mut self, frame: &BgraBuffer) -> (StitchOutcome, bool) {
         let Some(st) = &mut self.stitcher else {
-            return (0, false);
+            return (StitchOutcome::Unchanged, false);
         };
-        let added = st.append_frame(frame);
+        let outcome = st.push_frame(frame);
         let hit_limit = st.reached_limit;
-        if added > 0 {
-            self.at_bottom_notice = false;
-            self.last_stitch_at = Instant::now();
-            self.refresh_thumbnail();
-            let mut rc = RECT::default();
-            unsafe { let _ = GetClientRect(self.hwnd, &mut rc); }
-            let (_, view_h, content_h) = self.preview_inner_metrics(
-                (rc.right - rc.left).max(1) as f32,
-                (rc.bottom - rc.top).max(1) as f32,
-            );
-            self.viewport
-                .on_new_content_stitched(content_h, view_h, self.pointer_inside);
+        match outcome {
+            StitchOutcome::Appended(added) if added > 0 => {
+                self.at_bottom_notice = false;
+                self.last_stitch_at = Instant::now();
+                self.refresh_thumbnail();
+                let mut rc = RECT::default();
+                unsafe { let _ = GetClientRect(self.hwnd, &mut rc); }
+                let (_, view_h, content_h) = self.preview_inner_metrics(
+                    (rc.right - rc.left).max(1) as f32,
+                    (rc.bottom - rc.top).max(1) as f32,
+                );
+                self.viewport
+                    .on_new_content_stitched(content_h, view_h, self.pointer_inside);
+            }
+            StitchOutcome::StickyInPlaceUpdated => {
+                // 粘性动画原地刷新：实时更新预览位图但不增加高度
+                self.at_bottom_notice = false;
+                self.last_stitch_at = Instant::now();
+                self.refresh_thumbnail();
+            }
+            _ => {}
         }
-        (added, hit_limit)
+        (outcome, hit_limit)
     }
 
     fn poll_global_stop_keys(&mut self) -> bool {
@@ -3035,12 +3068,12 @@ impl ScrollCaptureState {
                 }
                 AutoScrollAction::CaptureAndStitch => {
                     if let Some(frame) = cur_probe {
-                        let (added, hit_limit) = self.apply_stitched_frame(&frame);
-                        if added > 0 || hit_limit {
+                        let (outcome, hit_limit) = self.apply_stitched_frame(&frame);
+                        if !matches!(outcome, StitchOutcome::Unchanged) || hit_limit {
                             need_repaint = true;
                         }
                         if matches!(
-                            self.auto_ctrl.on_stitch_result(added, hit_limit),
+                            self.auto_ctrl.on_stitch_outcome(outcome, hit_limit),
                             AutoScrollAction::ReachedBottom
                         ) {
                             self.at_bottom_notice = true;
@@ -3060,8 +3093,8 @@ impl ScrollCaptureState {
             self.manual_tick_div = self.manual_tick_div.wrapping_add(1);
             if self.manual_tick_div % 2 == 0 {
                 if let Some(frame) = capture_screen_rect(self.cap_x, self.cap_y, self.cap_w, self.cap_h) {
-                    let (added, hit_limit) = self.apply_stitched_frame(&frame);
-                    if added > 0 || hit_limit {
+                    let (outcome, hit_limit) = self.apply_stitched_frame(&frame);
+                    if !matches!(outcome, StitchOutcome::Unchanged) || hit_limit {
                         need_repaint = true;
                     }
                 }
@@ -3669,14 +3702,36 @@ mod tests {
         assert_eq!(ctrl.on_tick(260, true), AutoScrollAction::None);
         assert_eq!(ctrl.on_tick(320, true), AutoScrollAction::CaptureAndStitch);
         // 有新行拼入 -> 重置空步计数，继续保持自动滚动
-        assert_eq!(ctrl.on_stitch_result(180, false), AutoScrollAction::None);
+        assert_eq!(ctrl.on_stitch_outcome(StitchOutcome::Appended(180), false), AutoScrollAction::None);
         assert!(ctrl.active);
 
-        // 连续 2 次完整滚轮步进均无新增高度 -> 判定真正到底部并自动停止
-        assert_eq!(ctrl.on_stitch_result(0, false), AutoScrollAction::None);
+        // Sticky 动画原地推进 -> 绝不误判触底，继续滚！
+        for _ in 0..5 {
+            assert_eq!(ctrl.on_stitch_outcome(StitchOutcome::StickyInPlaceUpdated, false), AutoScrollAction::None);
+            assert!(ctrl.active);
+        }
+        // 解绑后正常拼入 -> 重置连续粘性计数
+        assert_eq!(ctrl.on_stitch_outcome(StitchOutcome::Appended(120), false), AutoScrollAction::None);
         assert!(ctrl.active);
-        assert_eq!(ctrl.on_stitch_result(0, false), AutoScrollAction::ReachedBottom);
+
+        // 连续 2 次完整滚轮步进均无变化 -> 判定真正到底部并自动停止
+        assert_eq!(ctrl.on_stitch_outcome(StitchOutcome::Unchanged, false), AutoScrollAction::None);
+        assert!(ctrl.active);
+        assert_eq!(ctrl.on_stitch_outcome(StitchOutcome::Unchanged, false), AutoScrollAction::ReachedBottom);
         assert!(!ctrl.active);
+
+        // 防死循环护栏：连续 20 次 StickyInPlaceUpdated（如底部无限轮播图）自动优雅停止
+        ctrl.start();
+        for i in 1..=MAX_CONSECUTIVE_STICKY_STEPS {
+            let act = ctrl.on_stitch_outcome(StitchOutcome::StickyInPlaceUpdated, false);
+            if i < MAX_CONSECUTIVE_STICKY_STEPS {
+                assert_eq!(act, AutoScrollAction::None);
+                assert!(ctrl.active);
+            } else {
+                assert_eq!(act, AutoScrollAction::ReachedBottom);
+                assert!(!ctrl.active);
+            }
+        }
     }
 
     #[test]
